@@ -263,6 +263,7 @@ class Planning {
     bool clearRejection = false,
     Map<String, LotResult>? lotResults,
     Map<String, String>? lotJustifications,
+    Map<String, String>? lotSyncIds,
   }) =>
       Planning(
         id: id,
@@ -277,6 +278,7 @@ class Planning {
         lotNames: lotNames,
         lotIds: lotIds,
         lotIdsInOrder: lotIdsInOrder,
+        lotSyncIds: lotSyncIds ?? this.lotSyncIds,
         observations: observations,
         doc: doc,
         status: status ?? this.status,
@@ -325,6 +327,8 @@ class Planning {
             (k, v) => MapEntry(k as String, LotResult.fromDb(v as String?))),
         lotJustifications: ((j['lot_justifications'] as Map?) ?? const {})
             .cast<String, String>(),
+        lotSyncIds:
+            ((j['lot_sync_ids'] as Map?) ?? const {}).cast<String, String>(),
       );
 
   factory Planning.fromApi(Map<String, dynamic> j) {
@@ -427,6 +431,7 @@ class Planning {
         'origin_id': originId,
         'lot_results': lotResults.map((k, v) => MapEntry(k, v.dbValue)),
         'lot_justifications': lotJustifications,
+        if (lotSyncIds.isNotEmpty) 'lot_sync_ids': lotSyncIds,
       };
 }
 

@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vigilancia_durazno/app/routes.dart';
+import 'package:vigilancia_durazno/core/widgets/widgets.dart';
 import 'package:vigilancia_durazno/data/app_services.dart';
+import 'package:vigilancia_durazno/data/local/pending_store.dart';
 import 'package:vigilancia_durazno/data/models/planning.dart';
 import 'package:vigilancia_durazno/data/repositories/field_repositories.dart';
 import 'package:vigilancia_durazno/features/planning/planning_detail_screen.dart';
@@ -493,5 +495,251 @@ void main() {
     expect(find.text('Rechazar'), findsOneWidget);
     expect(find.text('Informar resultado'), findsNothing);
     expect(backend.peticiones, isNot(contains('GET /planificaciones/7')));
+  });
+
+  testWidgets(
+      'sin red, informar resultado encola localmente, actualiza la UI y sincroniza al reconectar',
+      (tester) async {
+    const syncId = '4869b290-ac63-4d8c-aaf6-b62ddcc99b97';
+    final detalleConSync = {
+      ..._planTecnico,
+      'resultados_lote': [
+        {'lote_id': 10, 'lote_codigo': 'A', 'plal_estado': 'ejecutada'},
+        {
+          'lote_id': 11,
+          'lote_codigo': 'B',
+          'plal_estado': 'no_ejecutada',
+          'plal_observacion': _justificacion,
+        },
+        {
+          'lote_id': 12,
+          'lote_codigo': 'C',
+          'plal_estado': 'pendiente',
+          'plal_sync_id': syncId,
+        },
+      ],
+    };
+    final backend = await _cargarBandeja(
+      _resumenTecnico,
+      'TECNICO',
+      detalle: detalleConSync,
+    );
+    await PlanningInboxController.instance.loadDetail('7');
+    AppServices.isOnline.value = false;
+    addTearDown(() => AppServices.isOnline.value = true);
+    backend.peticiones.clear();
+
+    await tester.binding.setSurfaceSize(const Size(800, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(
+      scaffoldMessengerKey: AppMessenger.key,
+      home: const PlanningDetailScreen(planningId: '7'),
+      onGenerateRoute: (settings) => MaterialPageRoute<void>(
+        builder: (_) => ReportLotResultScreen(
+            args: settings.arguments! as ReportLotResultArgs),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Informar resultado'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Enviar resultado'));
+    await tester.pumpAndSettle();
+
+    // Ninguna petición HTTP mientras está sin red.
+    expect(backend.peticiones, isEmpty);
+    expect(find.text('Guardado localmente · se enviará al reconectar'),
+        findsOneWidget);
+    // La planificación en memoria muestra el resultado local, pero el estado
+    // sigue pendiente: solo el servidor puede completarla.
+    final actualizada = PlanningInboxController.instance.byId('7')!;
+    expect(actualizada.resultOf('Lote C'), LotResult.ejecutada);
+    expect(actualizada.status, PlanningStatus.pendiente);
+    expect(find.text('Completada'), findsNothing);
+    expect(find.text('Resultados pendientes de enviar'), findsOneWidget);
+    expect(find.text('Pendiente de enviar'), findsOneWidget);
+    expect(find.text('Corregir resultado'), findsOneWidget);
+
+    // El registro está en la cola local y visible en sincronización.
+    final cola = await AppServices.pending.forOwner('3');
+    expect(cola, hasLength(1));
+    expect(cola.single.kind, PendingKind.resultadoLote);
+    expect(cola.single.payload['plal_sync_id'], syncId);
+    expect(cola.single.payload['lote_id'], 12);
+    expect(cola.single.payload['lot_name'], 'Lote C');
+    expect(await AppServices.sync.getPending(), hasLength(1));
+
+    // Al reconectar se envía en POST /sincronizacion/lotes y se limpia de la cola.
+    backend.syncIdsPlanificacionLote.add(syncId);
+    AppServices.isOnline.value = true;
+    await AppServices.sync.push();
+    expect(
+        backend.operacionesRecibidas.single['entidad'], 'planificacion_lote');
+    expect(backend.operacionesRecibidas.single['registro_id'], syncId);
+    expect(await AppServices.sync.getPending(), isEmpty);
+  });
+
+  test('sin plal_sync_id del servidor no se inventa un identificador',
+      () async {
+    final backend = await _cargarBandeja(
+      _resumenTecnico,
+      'TECNICO',
+      detalle: _planTecnico,
+    );
+    await PlanningInboxController.instance.loadDetail('7');
+    AppServices.isOnline.value = false;
+    addTearDown(() => AppServices.isOnline.value = true);
+
+    final ok = await PlanningInboxController.instance
+        .reportLotResult('7', 'Lote C', executed: true);
+
+    expect(ok, isFalse);
+    expect(
+      PlanningInboxController.instance.error,
+      contains('identificador de sincronización'),
+    );
+    expect(await AppServices.pending.forOwner('3'), isEmpty);
+    expect(backend.peticiones.where((p) => p.endsWith('/resultado')), isEmpty);
+  });
+
+  test('el detalle guardado permite informar sin red tras reiniciar la app',
+      () async {
+    const syncId = '4869b290-ac63-4d8c-aaf6-b62ddcc99b97';
+    final detalleConSync = {
+      ..._planTecnico,
+      'resultados_lote': [
+        {'lote_id': 10, 'lote_codigo': 'A', 'plal_estado': 'ejecutada'},
+        {
+          'lote_id': 11,
+          'lote_codigo': 'B',
+          'plal_estado': 'no_ejecutada',
+          'plal_observacion': _justificacion,
+        },
+        {
+          'lote_id': 12,
+          'lote_codigo': 'C',
+          'plal_estado': 'pendiente',
+          'plal_sync_id': syncId,
+        },
+      ],
+    };
+    await _cargarBandeja(_resumenTecnico, 'TECNICO', detalle: detalleConSync);
+    final bandeja = PlanningInboxController.instance;
+    await bandeja.loadDetail('7');
+    bandeja.reset(); // como si se cerrara y abriera la app
+
+    AppServices.isOnline.value = false;
+    addTearDown(() => AppServices.isOnline.value = true);
+    await bandeja.loadDetail('7');
+
+    expect(bandeja.hasDetail('7'), isTrue);
+    expect(bandeja.byId('7')?.assignedLots.last.syncId, syncId);
+    final ok = await bandeja.reportLotResult('7', 'Lote C', executed: true);
+    expect(ok, isTrue);
+    expect(await AppServices.pending.forOwner('3'), hasLength(1));
+  });
+
+  test('una corrección en línea descarta el resultado local pendiente',
+      () async {
+    const syncId = '4869b290-ac63-4d8c-aaf6-b62ddcc99b97';
+    final detalleConSync = {
+      ..._planTecnico,
+      'resultados_lote': [
+        {'lote_id': 10, 'lote_codigo': 'A', 'plal_estado': 'ejecutada'},
+        {
+          'lote_id': 11,
+          'lote_codigo': 'B',
+          'plal_estado': 'no_ejecutada',
+          'plal_observacion': _justificacion,
+        },
+        {
+          'lote_id': 12,
+          'lote_codigo': 'C',
+          'plal_estado': 'pendiente',
+          'plal_sync_id': syncId,
+        },
+      ],
+    };
+    final backend = await _cargarBandeja(_resumenTecnico, 'TECNICO',
+        detalle: detalleConSync);
+    final bandeja = PlanningInboxController.instance;
+    await bandeja.loadDetail('7');
+
+    AppServices.isOnline.value = false;
+    addTearDown(() => AppServices.isOnline.value = true);
+    expect(
+      await bandeja.reportLotResult('7', 'Lote C',
+          executed: false, justification: _justificacion),
+      isTrue,
+    );
+    expect(
+      (await AppServices.pending.forOwner('3'))
+          .where((p) => p.kind == PendingKind.resultadoLote),
+      hasLength(1),
+    );
+    expect(bandeja.hasPendingResult('7', syncId), isTrue);
+
+    const correcto = 'POST /planificaciones/7/lotes/12/resultado';
+    backend.respuestasExtra[correcto] = _planCompletado;
+    AppServices.isOnline.value = true;
+    expect(
+      await bandeja.reportLotResult('7', 'Lote C', executed: true),
+      isTrue,
+    );
+
+    expect(
+      (await AppServices.pending.forOwner('3'))
+          .where((p) => p.kind == PendingKind.resultadoLote),
+      isEmpty,
+    );
+    expect(bandeja.hasPendingResult('7', syncId), isFalse);
+    expect(bandeja.hasPendingResults('7'), isFalse);
+    expect(backend.cuerpos[correcto], {
+      'plal_estado': 'ejecutada',
+      'plal_observacion': null,
+    });
+  });
+
+  test('el detalle del servidor no oculta un resultado local pendiente',
+      () async {
+    const syncId = '4869b290-ac63-4d8c-aaf6-b62ddcc99b97';
+    final detalleConSync = {
+      ..._planTecnico,
+      'resultados_lote': [
+        {'lote_id': 10, 'lote_codigo': 'A', 'plal_estado': 'ejecutada'},
+        {
+          'lote_id': 11,
+          'lote_codigo': 'B',
+          'plal_estado': 'no_ejecutada',
+          'plal_observacion': _justificacion,
+        },
+        {
+          'lote_id': 12,
+          'lote_codigo': 'C',
+          'plal_estado': 'pendiente',
+          'plal_sync_id': syncId,
+        },
+      ],
+    };
+    await _cargarBandeja(_resumenTecnico, 'TECNICO', detalle: detalleConSync);
+    final bandeja = PlanningInboxController.instance;
+    await bandeja.loadDetail('7');
+
+    AppServices.isOnline.value = false;
+    addTearDown(() => AppServices.isOnline.value = true);
+    expect(
+        await bandeja.reportLotResult('7', 'Lote C', executed: true), isTrue);
+    expect(bandeja.byId('7')?.status, PlanningStatus.pendiente);
+
+    // El servidor todavía no confirma el resultado, pero el detalle se recarga:
+    // el resultado local debe seguir visible y marcado como pendiente.
+    AppServices.isOnline.value = true;
+    await bandeja.loadDetail('7');
+
+    final actual = bandeja.byId('7')!;
+    expect(actual.resultOf('Lote C'), LotResult.ejecutada);
+    expect(actual.status, PlanningStatus.pendiente);
+    expect(bandeja.hasPendingResult('7', syncId), isTrue);
+    expect(bandeja.hasPendingResults('7'), isTrue);
   });
 }
