@@ -35,7 +35,8 @@ class _PlanningListScreenState extends State<PlanningListScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _ctrl.load());
+    WidgetsBinding.instance
+        .addPostFrameCallback((_) => _ctrl.load(prepareOffline: true));
   }
 
   @override
@@ -52,8 +53,9 @@ class _PlanningListScreenState extends State<PlanningListScreen> {
               icon: Icons.cloud_off,
               title: 'No se pudieron cargar',
               message: _ctrl.error,
-              action:
-                  SecondaryButton(label: 'Reintentar', onPressed: _ctrl.load),
+              action: SecondaryButton(
+                  label: 'Reintentar',
+                  onPressed: () => _ctrl.load(prepareOffline: true)),
             );
           }
 
@@ -80,6 +82,11 @@ class _PlanningListScreenState extends State<PlanningListScreen> {
                     ],
                   ),
                 ),
+                if (_ctrl.preparationMessage case final message?)
+                  Padding(
+                    padding: const EdgeInsets.all(AppSpacing.sm),
+                    child: Text(message, style: AppText.caption),
+                  ),
                 Expanded(
                   child: lista.isEmpty
                       ? EmptyState(
@@ -91,7 +98,7 @@ class _PlanningListScreenState extends State<PlanningListScreen> {
                         )
                       : RefreshIndicator(
                           color: AppColors.primary,
-                          onRefresh: _ctrl.load,
+                          onRefresh: () => _ctrl.load(prepareOffline: true),
                           child: ListView.separated(
                             padding: const EdgeInsets.fromLTRB(
                                 AppSpacing.screenH,

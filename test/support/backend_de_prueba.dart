@@ -35,6 +35,7 @@ class BackendDePrueba {
 
   /// true = toda petición falla como si no hubiera red.
   bool sinRed = false;
+  bool perderProximoAcuse = false;
 
   /// Respuestas para rutas que el backend real aún no implementa (lotes, trampas…), SOLO
   /// para probar la lógica del cliente cuando esas rutas existan. Clave = «MÉTODO /ruta».
@@ -60,7 +61,7 @@ class BackendDePrueba {
 
   final _visitasAceptadas = <String>{};
 
-  final _porCliente = <String, String>{};
+  final _porCliente = <String, Map<String, dynamic>>{};
 
   final _bandeja = <Map<String, dynamic>>[];
 
@@ -148,7 +149,7 @@ class BackendDePrueba {
     final rutaExtra = '${req.method} $ruta';
     final diferida = respuestasDiferidas.remove(rutaExtra);
     if (diferida != null) return _json(200, await diferida);
-    final extra = respuestasExtra[rutaExtra];
+    final extra = respuestasExtra[clave] ?? respuestasExtra[rutaExtra];
     if (extra != null) return _json(200, extra);
 
     final paquete =
@@ -201,7 +202,12 @@ class BackendDePrueba {
         return _json(204, null);
 
       case ('POST', '/sincronizacion/lotes'):
-        return _lotes(req);
+        final respuesta = _lotes(req);
+        if (perderProximoAcuse) {
+          perderProximoAcuse = false;
+          throw http.ClientException('Acuse perdido');
+        }
+        return respuesta;
       case ('GET', '/sincronizacion/operaciones'):
         return _json(200, _bandeja);
     }
@@ -265,21 +271,31 @@ class BackendDePrueba {
       final clave = '$dispId|$clienteId';
       final previo = _porCliente[clave];
       if (previo != null) {
-        resultados.add(_resultado(
-            op, null, previo == hash ? 'idempotente_repetida' : 'rechazada',
-            codigo: previo == hash ? null : 'CONFLICTO_CONTENIDO',
-            motivo: previo == hash
-                ? null
-                : 'Mismo cliente_id con otro contenido.'));
+        if (previo['hash'] == hash) {
+          final original = previo['respuesta'] as Map<String, dynamic>;
+          resultados.add({
+            ...original,
+            'repetida': true,
+            if (original['resultado'] == 'alta_nueva')
+              'resultado': 'idempotente_repetida',
+          });
+        } else {
+          resultados.add(_resultado(op, null, 'conflicto_contenido',
+              codigo: 'CONFLICTO_CONTENIDO',
+              motivo: 'Mismo cliente_id con otro contenido.'));
+        }
         continue;
+      }
+      void registrar(Map<String, dynamic> respuesta) {
+        _porCliente[clave] = {'hash': hash, 'respuesta': respuesta};
+        resultados.add(respuesta);
       }
 
       if (entidad == 'lectura_trampa') {
         final datos = Map<String, dynamic>.from(op['datos'] as Map);
         final visiId = datos['visi_id']?.toString();
         if (visiId == null || !_visitasAceptadas.contains(visiId)) {
-          _porCliente[clave] = hash;
-          resultados.add(_resultado(op, null, 'rechazada',
+          registrar(_resultado(op, null, 'rechazada',
               codigo: 'REFERENCIA_PENDIENTE',
               motivo: 'La lectura no tiene una visita aceptada.'));
           continue;
@@ -299,33 +315,30 @@ class BackendDePrueba {
       }
 
       if (rechazadas.containsKey(registroId)) {
-        _porCliente[clave] = hash;
         final operId = _sigOper++;
         _bandeja.add(
             _filaBandeja(operId, op, 'rechazada', rechazadas[registroId]!));
-        resultados.add(_resultado(op, operId, 'rechazada',
+        registrar(_resultado(op, operId, 'rechazada',
             motivo: rechazadas[registroId]));
         continue;
       }
       if (porRevisar.containsKey(registroId)) {
-        _porCliente[clave] = hash;
         final operId = _sigOper++;
         _bandeja
             .add(_filaBandeja(operId, op, 'revisar', porRevisar[registroId]!));
-        resultados.add(
+        registrar(
             _resultado(op, operId, 'revisar', motivo: porRevisar[registroId]));
         continue;
       }
 
-      _porCliente[clave] = hash;
       final operId = _sigOper++;
       if (entidad == 'visita') _visitasAceptadas.add(registroId);
       registrosAplicados.add(registroId);
-      resultados.add(_resultado(op, operId, 'alta_nueva'));
+      registrar(_resultado(op, operId, 'alta_nueva'));
     }
 
     final ahora = DateTime.now().toUtc().toIso8601String();
-    return _json(200, {
+    return _json(207, {
       'resultados': resultados,
       'cursor': '$ahora|$_sigOper',
       'servidor_utc': ahora,
@@ -350,6 +363,7 @@ class BackendDePrueba {
         'reproceso': 'no_aplica',
         'fecha_efecto': null,
         'reintentable': false,
+        'repetida': false,
       };
 
   Map<String, dynamic> _filaBandeja(int operId, Map<String, dynamic> op,

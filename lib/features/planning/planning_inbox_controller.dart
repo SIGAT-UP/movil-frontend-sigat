@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../../core/utils/app_log.dart';
@@ -5,6 +7,7 @@ import '../../data/app_services.dart';
 import '../../data/local/pending_store.dart';
 import '../../data/local/planning_detail_cache.dart';
 import '../../data/models/planning.dart';
+import '../../data/models/user_session.dart';
 import '../../data/repositories/field_repositories.dart';
 
 /// Resultado guardado en el teléfono, todavía sin confirmar por el servidor.
@@ -12,17 +15,21 @@ class _LocalResult {
   const _LocalResult({
     required this.syncId,
     required this.lotId,
-    required this.lotName,
     required this.executed,
     this.justification,
+    this.error,
+    this.uncertain = false,
   });
 
   final String syncId;
   final String? lotId;
-  final String lotName;
   final bool executed;
   final String? justification;
+  final String? error;
+  final bool uncertain;
 }
+
+enum _Preparation { missing, downloading, incomplete, available, stale }
 
 /// Planificaciones que RECIBE el usuario autenticado (técnico o productor).
 ///
@@ -31,6 +38,9 @@ class _LocalResult {
 class PlanningInboxController extends ChangeNotifier {
   PlanningInboxController._() {
     AppServices.session.addListener(reset);
+    AppServices.planningSyncChanges.addListener(() {
+      unawaited(_reconciliar(AppServices.planningSyncChanges.value));
+    });
   }
   static final instance = PlanningInboxController._();
 
@@ -46,6 +56,24 @@ class PlanningInboxController extends ChangeNotifier {
   String? error;
 
   String? get _userId => AppServices.session.value?.userId;
+  bool get _isTechnician => AppServices.session.value?.role == UserRole.tecnico;
+  _Preparation _preparation = _Preparation.missing;
+
+  String? get preparationMessage => !_isTechnician
+      ? null
+      : switch (_preparation) {
+          _Preparation.missing =>
+            'Sin planificaciones descargadas para trabajar sin conexión.',
+          _Preparation.downloading =>
+            'Preparando planificaciones para trabajar sin conexión…',
+          _Preparation.incomplete => 'Preparación offline incompleta.',
+          _Preparation.available => 'Planificaciones disponibles sin conexión.',
+          _Preparation.stale =>
+            'Se conserva la última copia; no se pudo actualizar.',
+        };
+
+  static final _uuid =
+      RegExp(r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$');
 
   bool hasDetail(String id) => _details.containsKey(id);
 
@@ -62,37 +90,145 @@ class PlanningInboxController extends ChangeNotifier {
   int get pendingCount =>
       items.where((p) => p.status == PlanningStatus.pendiente).length;
 
+  Planning? confirmedById(String id) =>
+      _details[id] ?? items.where((p) => p.id == id).firstOrNull;
+
   Planning? byId(String id) {
-    final detail = _details[id];
-    if (detail != null) return detail;
-    for (final p in items) {
-      if (p.id == id) return p;
+    final canonical = confirmedById(id);
+    if (canonical == null) return null;
+    return (_pendingResults[id]?.values ?? const <_LocalResult>[])
+        .fold<Planning>(canonical, _conResultadoLocal);
+  }
+
+  String? localStatus(String id, String? syncId) {
+    final local = _pendingResults[id]?[syncId];
+    if (local == null) return null;
+    if (local.uncertain) return 'Envío sin confirmación';
+    if (local.error != null) return local.error;
+    return 'Pendiente de enviar';
+  }
+
+  Future<void> _reconciliar(Set<String> ids) async {
+    final generation = _sessionGeneration;
+    for (final id in ids) {
+      if (!_isTechnician || generation != _sessionGeneration) return;
+      try {
+        await loadDetail(id);
+      } catch (e) {
+        AppLog.error('PlanningInbox.reconcile', e);
+        if (generation != _sessionGeneration) return;
+        await _cargarPendientesDelPlan(id);
+        if (generation == _sessionGeneration) notifyListeners();
+      }
     }
-    return null;
   }
 
   List<Planning> filtered(PlanningStatus? status) =>
       status == null ? items : items.where((p) => p.status == status).toList();
 
-  Future<void> load() async {
+  Future<void> load({bool prepareOffline = false}) async {
     final id = _userId;
     if (id == null) return;
+    final tecnico = _isTechnician;
+    final preparar = tecnico && prepareOffline;
     final request = _inboxRequest = Object();
+    bool vigente() => _inboxRequest == request;
+    final cache = PlanningDetailCache(database: AppServices.offline);
+    CachedPlanningDetail? copia;
     loading = true;
     error = null;
     notifyListeners();
     try {
-      if (_inboxRequest != request) return;
-      final received = await AppServices.plannings.getReceived(id);
-      if (_inboxRequest == request) items = received;
+      if (tecnico && (preparar || !AppServices.isOnline.value)) {
+        copia = await cache.readInbox(id);
+        if (!vigente()) return;
+        if (copia != null) {
+          items = [
+            for (final fila in copia.datos['items'] as List)
+              Planning.fromJson(Map<String, dynamic>.from(fila as Map))
+          ];
+          _preparation = copia.datos['complete'] == true
+              ? _Preparation.available
+              : _Preparation.incomplete;
+        }
+        if (!AppServices.isOnline.value) return;
+        _preparation = _Preparation.downloading;
+        notifyListeners();
+      }
+      late final List<Planning> received;
+      try {
+        received = await AppServices.plannings.getReceived(id);
+      } on DataException catch (e) {
+        if (preparar && vigente() && (e.status == 401 || e.status == 403)) {
+          await cache.revoke(id);
+          copia = null;
+          if (vigente()) {
+            items = [];
+            _details.clear();
+          }
+        }
+        rethrow;
+      }
+      if (!vigente()) return;
+      if (!preparar) {
+        items = received;
+        return;
+      }
+      final details = <String, Map<String, dynamic>>{};
+      for (final plan in received.where((p) =>
+          p.target == PlanningTarget.tecnico &&
+          p.status == PlanningStatus.pendiente)) {
+        if (!vigente()) return;
+        try {
+          final detail = await AppServices.plannings.getDetail(plan.id);
+          if (detail.id != plan.id ||
+              detail.assignedLots.isEmpty ||
+              detail.assignedLots.any((l) =>
+                  l.id == null ||
+                  (l.result == LotResult.pendiente &&
+                      !_uuid.hasMatch(l.syncId ?? '')))) {
+            throw const DataException('Hay lotes sin datos de sincronización.');
+          }
+          details[plan.id] = detail.toJson();
+        } on DataException catch (e) {
+          if (vigente() &&
+              (e.status == 401 || e.status == 403 || e.status == 404)) {
+            final revocarTodo = e.status == 401;
+            await cache.revoke(id, planId: revocarTodo ? null : plan.id);
+            copia = await cache.readInbox(id);
+            if (vigente()) {
+              if (revocarTodo) {
+                items = [];
+                _details.clear();
+              } else {
+                items.removeWhere((p) => p.id == plan.id);
+                _details.remove(plan.id);
+                _detailRequests.remove(plan.id);
+              }
+            }
+          }
+          rethrow;
+        }
+      }
+      if (!vigente()) return;
+      await cache.saveInbox(
+          id, [for (final plan in received) plan.toJson()], details);
+      if (!vigente()) return;
+      items = received;
+      _preparation = _Preparation.available;
     } catch (e) {
-      if (_inboxRequest != request) return;
+      if (!vigente()) return;
+      if (preparar) {
+        _preparation = copia?.datos['complete'] == true
+            ? _Preparation.stale
+            : _Preparation.incomplete;
+      }
       error = e is DataException
           ? e.message
           : 'No se pudieron cargar tus planificaciones.';
       AppLog.error('PlanningInbox.load', e);
     } finally {
-      if (_inboxRequest == request) {
+      if (vigente()) {
         _inboxRequest = null;
         loading = false;
         notifyListeners();
@@ -114,17 +250,24 @@ class PlanningInboxController extends ChangeNotifier {
         }
         await _cargarPendientesDelPlan(id);
         if (_detailRequests[id] != request) return;
-        _storeUpdated(cached, fromDetail: true, reconcile: true);
+        _storeUpdated(cached, fromDetail: true);
         notifyListeners();
         return;
       }
 
       final detail = await AppServices.plannings.getDetail(id);
       if (_detailRequests[id] != request) return;
+      if (detail.id != id)
+        throw const DataException(
+            'El detalle no coincide con la planificación solicitada.');
+      if (_isTechnician && detail.status == PlanningStatus.pendiente) {
+        await _recuperarCapturasAntiguas(detail);
+      }
+      if (_detailRequests[id] != request) return;
       await _cargarPendientesDelPlan(id);
       if (_detailRequests[id] != request) return;
-      _storeUpdated(detail, fromDetail: true, reconcile: true);
-      await _guardarDetalle(_details[id] ?? detail);
+      _storeUpdated(detail, fromDetail: true);
+      await _guardarDetalle(detail);
       notifyListeners();
     } on OfflineException {
       final cached = await _leerDetalleGuardado(id);
@@ -132,8 +275,28 @@ class PlanningInboxController extends ChangeNotifier {
       if (_detailRequests[id] != request) return;
       await _cargarPendientesDelPlan(id);
       if (_detailRequests[id] != request) return;
-      _storeUpdated(cached, fromDetail: true, reconcile: true);
+      _storeUpdated(cached, fromDetail: true);
       notifyListeners();
+    } on DataException catch (e) {
+      if (_detailRequests[id] != request) return;
+      if (_isTechnician &&
+          (e.status == 401 || e.status == 403 || e.status == 404)) {
+        final owner = _userId!;
+        final revocarTodo = e.status == 401;
+        await PlanningDetailCache(database: AppServices.offline)
+            .revoke(owner, planId: revocarTodo ? null : id);
+        if (_detailRequests[id] != request) return;
+        if (revocarTodo) {
+          items = [];
+          _details.clear();
+        } else {
+          items.removeWhere((plan) => plan.id == id);
+          _details.remove(id);
+        }
+        _preparation = _Preparation.incomplete;
+        notifyListeners();
+      }
+      rethrow;
     } catch (_) {
       if (_detailRequests[id] == request) rethrow;
     } finally {
@@ -166,12 +329,47 @@ class PlanningInboxController extends ChangeNotifier {
     }
   }
 
+  Future<void> _recuperarCapturasAntiguas(Planning detail) async {
+    final owner = _userId;
+    if (owner == null) return;
+    final generation = _sessionGeneration;
+    final store = AppServices.pending;
+    final captures = await store.forOwner(owner);
+    for (final lot in detail.assignedLots) {
+      if (generation != _sessionGeneration) return;
+      final sync = lot.syncId;
+      if (lot.id == null ||
+          lot.result != LotResult.pendiente ||
+          sync == null ||
+          !_uuid.hasMatch(sync)) continue;
+      final legacy = captures
+          .where((p) =>
+              p.kind == PendingKind.resultadoLote &&
+              p.attempt == null &&
+              p.payload['plan_id']?.toString() == detail.id &&
+              p.payload['lote_id']?.toString() == lot.id &&
+              !_uuid.hasMatch(p.payload['plal_sync_id']?.toString() ?? '') &&
+              (p.payload['plal_estado'] == 'ejecutada' ||
+                  (p.payload['plal_estado'] == 'no_ejecutada' &&
+                      (p.payload['plal_observacion']
+                              ?.toString()
+                              .trim()
+                              .isNotEmpty ??
+                          false))))
+          .singleOrNull;
+      if (legacy != null) await store.recoverLegacyResult(legacy, sync);
+    }
+  }
+
   Future<void> _cargarPendientesDelPlan(String planningId) async {
     final owner = _userId;
     if (owner == null) return;
+    final generation = _sessionGeneration;
     try {
       final pendientes = <String, _LocalResult>{};
-      for (final p in await AppServices.pending.forOwner(owner)) {
+      final captures = await AppServices.pending.forOwner(owner);
+      if (generation != _sessionGeneration) return;
+      for (final p in captures) {
         if (p.kind != PendingKind.resultadoLote) continue;
         if ('${p.payload['plan_id']}' != planningId) continue;
         final sync = p.payload['plal_sync_id'];
@@ -180,9 +378,10 @@ class PlanningInboxController extends ChangeNotifier {
         pendientes[sync] = _LocalResult(
           syncId: sync,
           lotId: lote == null ? null : '$lote',
-          lotName: '${p.payload['lot_name'] ?? ''}',
           executed: p.payload['plal_estado'] == 'ejecutada',
           justification: p.payload['plal_observacion'] as String?,
+          uncertain: p.attempt != null,
+          error: p.lastError,
         );
       }
       if (pendientes.isEmpty) {
@@ -207,86 +406,68 @@ class PlanningInboxController extends ChangeNotifier {
     required bool executed,
     String? justification,
     String? lotId,
-  }) {
+  }) async {
     lastResultQueuedOffline = false;
-    if (!AppServices.isOnline.value) {
-      final lote =
-          _buscarLote(byId(planningId), lotId: lotId, lotName: lotName);
-      if (lote == null || lote.id == null || lote.id!.isEmpty) {
-        return Future.value(_fallarSinCopia(planningId));
-      }
-      final sync = lote.syncId?.trim();
-      if (sync == null || sync.isEmpty) {
-        error = 'El servidor todavía no asignó un identificador de '
-            'sincronización a este lote. Abre el detalle con conexión y '
-            'vuelve a intentarlo.';
-        lastResultQueuedOffline = false;
+    final owner = _userId;
+    final generation = _sessionGeneration;
+    if (owner == null) return false;
+    final plan = confirmedById(planningId);
+    final lote = _buscarLote(plan, lotId: lotId, lotName: lotName);
+    if (lote == null && (plan != null || !AppServices.isOnline.value)) {
+      return _fallarSinCopia(planningId);
+    }
+    final sync = lote?.syncId?.trim();
+    final store = AppServices.pending;
+    final capturas = await store.forOwner(owner);
+    if (generation != _sessionGeneration) return false;
+    final anterior = sync == null
+        ? null
+        : capturas.where((p) => p.id == 'plal-$sync').firstOrNull;
+    if (!AppServices.isOnline.value ||
+        anterior?.attempt != null ||
+        anterior?.rejected == true) {
+      if (lote?.id == null || !_uuid.hasMatch(sync ?? '')) {
+        error =
+            'Este lote no tiene un identificador de sincronización del servidor. '
+            'Actualiza las planificaciones con conexión.';
         notifyListeners();
-        return Future.value(false);
+        return false;
       }
-      return queueLotResult(
-        planningId,
-        loteId: lote.id!,
-        syncId: sync,
-        lotName: lote.name,
-        executed: executed,
-        justification: justification,
-      );
+      if (lote!.result != LotResult.pendiente)
+        return _fallarSinCopia(planningId);
+      return queueLotResult(planningId,
+          loteId: lote.id!,
+          syncId: sync!,
+          lotName: lote.name,
+          executed: executed,
+          justification: justification);
     }
     return _respond(() async {
       final updated = await AppServices.plannings.reportLotResult(
-        planningId,
-        lotName,
-        executed: executed,
-        justification: justification,
-        lotId: lotId,
-      );
-      // Si había una corrección guardada en el teléfono para este lote, el
-      // envío en línea ya la reemplazó: no debe reenviarse al sincronizar.
-      final sync = _buscarLote(byId(planningId), lotId: lotId, lotName: lotName)
-          ?.syncId
-          ?.trim();
-      if (sync != null && sync.isNotEmpty) {
-        await _descartarResultadoLocal(planningId, sync);
+          planningId, lotName,
+          executed: executed,
+          justification: justification,
+          lotId: lote?.id ?? lotId);
+      if (generation != _sessionGeneration) return updated;
+      if (anterior != null) {
+        // Apply the online acknowledgement to the exact unsent draft only.
+        await store.confirmUnsentDraft(anterior);
       }
+      if (generation != _sessionGeneration) return updated;
+      await _guardarDetalle(updated);
+      await _cargarPendientesDelPlan(planningId);
       return updated;
     });
   }
 
-  /// Quita de la cola y de la memoria el resultado local de un lote que ya fue
-  /// confirmado por otra vía (por ejemplo, una corrección enviada en línea).
-  Future<void> _descartarResultadoLocal(
-      String planningId, String syncId) async {
-    final pendientes = _pendingResults[planningId];
-    if (pendientes != null) {
-      pendientes.remove(syncId);
-      if (pendientes.isEmpty) _pendingResults.remove(planningId);
-    }
-    try {
-      await AppServices.pending.remove('plal-$syncId');
-    } catch (error) {
-      AppLog.error('PlanningInbox.pendingRemove', error);
-    }
-  }
-
-  /// Busca el lote por ID (preferido) y, si no se conoce, por su nombre visible.
-  PlanningLot? _buscarLote(
-    Planning? plan, {
-    String? lotId,
-    required String lotName,
-  }) {
+  PlanningLot? _buscarLote(Planning? plan,
+      {String? lotId, required String lotName}) {
     if (plan == null) return null;
-    if (lotId != null && lotId.isNotEmpty) {
-      for (final lote in plan.assignedLots) {
-        if (lote.id == lotId) return lote;
-      }
-    }
-    if (lotName.isNotEmpty) {
-      for (final lote in plan.assignedLots) {
-        if (lote.label == lotName || lote.name == lotName) return lote;
-      }
-    }
-    return null;
+    return plan.assignedLots
+        .where((lote) => lotId != null
+            ? lote.id == lotId
+            : lote.label == lotName || lote.name == lotName)
+        .singleOrNull;
   }
 
   bool _fallarSinCopia(String planningId) {
@@ -316,7 +497,8 @@ class PlanningInboxController extends ChangeNotifier {
     required bool executed,
     String? justification,
   }) async {
-    if (responding) return false;
+    if (responding || _userId == null) return false;
+    final generation = _sessionGeneration;
     responding = true;
     lastResultQueuedOffline = false;
     error = null;
@@ -325,7 +507,6 @@ class PlanningInboxController extends ChangeNotifier {
       final local = _LocalResult(
         syncId: syncId,
         lotId: loteId.isEmpty ? null : loteId,
-        lotName: lotName ?? '',
         executed: executed,
         justification: justification?.trim(),
       );
@@ -337,29 +518,24 @@ class PlanningInboxController extends ChangeNotifier {
         executed: executed,
         justification: justification,
       );
+      if (generation != _sessionGeneration) return false;
       (_pendingResults[planningId] ??= {})[syncId] = local;
-      final detail = _details[planningId];
-      if (detail != null) {
-        final updated = _conResultadoLocal(detail, local);
-        _storeUpdated(updated, fromDetail: true);
-        await _guardarDetalle(updated);
-      } else {
-        final summary = items.where((p) => p.id == planningId).firstOrNull;
-        if (summary != null) {
-          _storeUpdated(_conResultadoLocal(summary, local));
-        }
-      }
+      await _cargarPendientesDelPlan(planningId);
+      if (generation != _sessionGeneration) return false;
       lastResultQueuedOffline = true;
       return true;
     } catch (e) {
+      if (generation != _sessionGeneration) return false;
       error = e is DataException
           ? e.message
           : 'No se pudo guardar el resultado. Intenta de nuevo.';
       AppLog.error('PlanningInbox.queue', e);
       return false;
     } finally {
-      responding = false;
-      notifyListeners();
+      if (generation == _sessionGeneration) {
+        responding = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -372,22 +548,15 @@ class PlanningInboxController extends ChangeNotifier {
       nameCounts[name] = (nameCounts[name] ?? 0) + 1;
     }
     final matched = current.assignedLots
-        .where((l) =>
-            (local.lotId != null &&
-                local.lotId!.isNotEmpty &&
-                l.id == local.lotId) ||
-            (l.syncId != null && l.syncId == local.syncId) ||
-            (local.lotName.isNotEmpty &&
-                (l.label == local.lotName || l.name == local.lotName)))
-        .firstOrNull;
-    final key = matched != null
-        ? ((nameCounts[matched.name] ?? 0) > 1 && matched.id != null
-            ? matched.id!
-            : matched.name)
-        : (local.lotName.isNotEmpty
-            ? local.lotName
-            : (local.lotId ?? local.syncId));
-    if (key.isEmpty) return current;
+        .where((lot) => lot.id == local.lotId && lot.syncId == local.syncId)
+        .singleOrNull;
+    if (matched == null ||
+        matched.result != LotResult.pendiente ||
+        local.error != null) {
+      return current;
+    }
+    final key =
+        (nameCounts[matched.name] ?? 0) > 1 ? matched.id! : matched.name;
 
     final nextResults = Map<String, LotResult>.from(current.lotResults)
       ..[key] = local.executed ? LotResult.ejecutada : LotResult.noEjecutada;
@@ -408,25 +577,12 @@ class PlanningInboxController extends ChangeNotifier {
     );
   }
 
-  void _storeUpdated(
-    Planning updated, {
-    bool fromDetail = false,
-    bool reconcile = false,
-  }) {
-    var next = updated;
-    if (reconcile) {
-      final pendientes = _pendingResults[updated.id];
-      if (pendientes != null) {
-        for (final local in pendientes.values) {
-          next = _conResultadoLocal(next, local);
-        }
-      }
+  void _storeUpdated(Planning updated, {bool fromDetail = false}) {
+    if (fromDetail || _details.containsKey(updated.id)) {
+      _details[updated.id] = updated;
     }
-    if (fromDetail || _details.containsKey(next.id)) {
-      _details[next.id] = next;
-    }
-    final i = items.indexWhere((p) => p.id == next.id);
-    if (i >= 0) items[i] = next;
+    final i = items.indexWhere((p) => p.id == updated.id);
+    if (i >= 0) items[i] = updated;
   }
 
   Future<bool> _respond(Future<Planning> Function() action) async {
@@ -441,7 +597,7 @@ class PlanningInboxController extends ChangeNotifier {
       if (generation != _sessionGeneration) return false;
       // La respuesta de escritura es más reciente que cualquier GET en vuelo.
       _detailRequests.remove(updated.id);
-      _storeUpdated(updated, reconcile: true);
+      _storeUpdated(updated);
       return true;
     } catch (e) {
       if (generation != _sessionGeneration) return false;
@@ -463,6 +619,7 @@ class PlanningInboxController extends ChangeNotifier {
     items = [];
     _details.clear();
     _pendingResults.clear();
+    _preparation = _Preparation.missing;
     loading = false;
     responding = false;
     lastResultQueuedOffline = false;

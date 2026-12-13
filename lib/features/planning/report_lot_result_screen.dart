@@ -55,14 +55,13 @@ class _ReportLotResultScreenState extends State<ReportLotResultScreen> {
       for (final lote in plan.assignedLots) {
         if (lote.id == lotId) return lote;
       }
+      return null;
     }
-    for (final lote in plan.assignedLots) {
-      if (lote.label == widget.args.lotName ||
-          lote.name == widget.args.lotName) {
-        return lote;
-      }
-    }
-    return null;
+    return plan.assignedLots
+        .where((lote) =>
+            lote.label == widget.args.lotName ||
+            lote.name == widget.args.lotName)
+        .singleOrNull;
   }
 
   @override

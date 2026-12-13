@@ -88,6 +88,9 @@ class AppServices {
   /// Estado REAL de conectividad. Lo actualiza [ConnectivityService] (connectivity_plus).
   /// Las pantallas solo lo escuchan; nunca lo cambian.
   static final isOnline = ValueNotifier<bool>(true);
+
+  /// Plan IDs whose local attempts were reconciled with a server acknowledgement.
+  static final planningSyncChanges = ValueNotifier<Set<String>>(const {});
 }
 
 /// `destino.ruta` de un aviso del backend → pantalla de la app. Los avisos con un destino

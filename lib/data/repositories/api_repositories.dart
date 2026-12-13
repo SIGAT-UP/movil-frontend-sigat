@@ -1,4 +1,3 @@
-import '../../core/utils/app_log.dart';
 import '../../core/utils/canonical_json.dart';
 import '../api/api_client.dart';
 import '../api/secure_store.dart';
@@ -60,7 +59,7 @@ Future<T> _llamar<T>(String que, Future<T> Function() llamada) async {
       throw NotAvailableYet('$que: todavía no está disponible en el servidor.');
     }
     if (e.isNetwork) throw OfflineException('$que: ${e.detail}');
-    throw DataException(e.detail);
+    throw DataException(e.detail, status: e.status);
   }
 }
 
@@ -474,36 +473,19 @@ class ApiSyncRepository implements SyncRepository {
       kind == PendingKind.justificacion ||
       kind == PendingKind.resultadoLote;
 
-  static bool _resultadoTieneSyncId(PendingRecord p) =>
-      (p.payload['plal_sync_id'] as String?)?.isNotEmpty == true;
-
-  /// La cola pudo quedar con resultados creados por versiones anteriores sin el
-  /// `plal_sync_id` del servidor. Esos registros no se pueden enviar nunca: se
-  /// descartan antes de mostrarlos o intentar sincronizarlos, y no bloquean al resto.
-  Future<List<PendingRecord>> _pendientesOperables() async {
-    final todos = await _pendientes.forOwner(_yo);
-    final invalidos = [
-      for (final p in todos)
-        if (p.kind == PendingKind.resultadoLote && !_resultadoTieneSyncId(p)) p,
-    ];
-    if (invalidos.isNotEmpty) {
-      AppLog.error(
-        'Sync.resultadoSinSyncId',
-        'Se descartan ${invalidos.length} resultados locales sin plal_sync_id.',
-      );
-      for (final p in invalidos) {
-        await _pendientes.remove(p.id);
-      }
+  static String? _problemaDeIdentidad(PendingRecord p) {
+    if (p.kind != PendingKind.resultadoLote || p.attempt != null) return null;
+    final sync = p.payload['plal_sync_id'];
+    if (sync is! String || !ApiPlanningRepository._uuid.hasMatch(sync)) {
+      return 'Captura conservada: falta un identificador del servidor válido. '
+          'Consulta el detalle con conexión para recuperar una asignación que tenga los IDs de plan y lote.';
     }
-    return [
-      for (final p in todos)
-        if (!invalidos.contains(p)) p,
-    ];
+    return null;
   }
 
   @override
   Future<List<SyncItem>> getPending() async {
-    final todos = await _pendientesOperables();
+    final todos = await _pendientes.forOwner(_yo);
     return [
       for (final p in todos)
         if (_esOperacion(p.kind))
@@ -512,7 +494,9 @@ class ApiSyncRepository implements SyncRepository {
             ownerId: p.ownerId,
             label: '${p.kind.label} · ${p.label}',
             observedAt: p.observedAt,
-            lastError: p.lastError,
+            lastError: _problemaDeIdentidad(p) ??
+                p.lastError ??
+                (p.attempt == null ? null : 'Envío sin confirmación.'),
           ),
     ];
   }
@@ -530,8 +514,18 @@ class ApiSyncRepository implements SyncRepository {
           'Sin conexión. Los datos siguen guardados en este teléfono.');
     }
 
-    final todos = await _pendientesOperables();
+    final sesion = AppServices.session.value;
+    final owner = _yo;
+    void exigirSesion() {
+      if (!identical(sesion, AppServices.session.value)) {
+        throw const SinSesionException();
+      }
+    }
+
+    final todos = await _pendientes.forOwner(owner);
+    exigirSesion();
     final dispId = await _dispositivo();
+    exigirSesion();
 
     final visitas = todos
         .where((p) => p.kind == PendingKind.visitaCampo)
@@ -564,12 +558,15 @@ class ApiSyncRepository implements SyncRepository {
     // Una captura corregida mientras se prepara el envío ya no debe viajar con
     // los datos anteriores: su id reemplazado desapareció de la cola.
     final vigentes = {
-      for (final p in await _pendientes.forOwner(_yo)) p.id,
+      for (final p in await _pendientes.forOwner(owner)) p.id,
     };
     enviables.removeWhere((p) => !vigentes.contains(p.id));
 
     final resultados = todos
-        .where((p) => p.kind == PendingKind.resultadoLote)
+        .where((p) =>
+            p.kind == PendingKind.resultadoLote &&
+            !p.rejected &&
+            _problemaDeIdentidad(p) == null)
         .toList()
       ..sort((a, b) => a.observedAt.compareTo(b.observedAt));
 
@@ -580,12 +577,14 @@ class ApiSyncRepository implements SyncRepository {
     for (var i = 0; i < ordenados.length; i += _maxLote) {
       final fin =
           (i + _maxLote < ordenados.length) ? i + _maxLote : ordenados.length;
-      final resumen = await _enviarLote(ordenados.sublist(i, fin), dispId);
+      final resumen =
+          await _enviarLote(ordenados.sublist(i, fin), dispId, exigirSesion);
       confirmadas += resumen.$1;
       enRevision += resumen.$2;
       rechazadas += resumen.$3;
     }
 
+    exigirSesion();
     await _guardarUltima(DateTime.now());
     return SyncPushSummary(
       confirmadas: confirmadas,
@@ -603,20 +602,41 @@ class ApiSyncRepository implements SyncRepository {
         return [for (final f in filas) ServerOperation.fromJson(f)];
       });
 
-  Future<(int, int, int)> _enviarLote(
-      List<PendingRecord> lote, String dispId) async {
+  Future<(int, int, int)> _enviarLote(List<PendingRecord> lote, String dispId,
+      void Function() exigirSesion) async {
     final ahora = DateTime.now();
     final operaciones = <Map<String, dynamic>>[];
     final porCliente = <String, PendingRecord>{};
 
     for (final registro in lote) {
-      final operacion = _operacion(registro, dispId, ahora);
-      porCliente[operacion['cliente_id'] as String] = registro;
+      exigirSesion();
+      var captura = registro;
+      var operacion =
+          registro.attempt?.operation ?? _operacion(registro, dispId, ahora);
+      if (registro.kind == PendingKind.resultadoLote) {
+        final preparada =
+            await _pendientes.prepareAttempt(registro, dispId, operacion);
+        if (preparada == null) continue;
+        if (preparada.attempt!.deviceId != dispId) {
+          await _pendientes.resolveAttempt(preparada,
+              applied: false,
+              definitive: false,
+              error:
+                  'Envío sin confirmación: pertenece a otro identificador de dispositivo.');
+          continue;
+        }
+        captura = preparada;
+        operacion = preparada.attempt!.operation;
+      }
+      porCliente[operacion['cliente_id'] as String] = captura;
       operaciones.add(operacion);
     }
+    if (operaciones.isEmpty) return (0, 0, 0);
 
+    exigirSesion();
     final respuesta = await _llamar('La sincronización', () async {
-      return await _api.post('/sincronizacion/lotes', body: {
+      return await _api
+          .post('/sincronizacion/lotes', requireSession: exigirSesion, body: {
         'disp_id': dispId,
         'enviado_en': ahora.toUtc().toIso8601String(),
         'operaciones': operaciones,
@@ -629,38 +649,64 @@ class ApiSyncRepository implements SyncRepository {
     var confirmadas = 0;
     var enRevision = 0;
     var rechazadas = 0;
+    final changedPlans = <String>{};
     for (final fila in (respuesta['resultados'] as List? ?? const [])) {
       if (fila is! Map) continue;
       final clienteId = fila['cliente_id']?.toString() ?? '';
-      final registro = porCliente[clienteId];
+      final registro = porCliente.remove(clienteId);
       if (registro == null) continue;
       final resultado = fila['resultado']?.toString() ?? '';
       final motivo = fila['motivo']?.toString() ??
           fila['codigo']?.toString() ??
           'El servidor no aplicó la operación.';
 
-      if (resultado.startsWith('alta_') ||
+      final aplicada = resultado == 'alta_nueva' ||
+          resultado == 'alta_retroactiva' ||
           resultado == 'correccion' ||
-          resultado == 'idempotente_repetida') {
-        await _pendientes.applySyncResult(registro);
-        confirmadas++;
+          (resultado == 'idempotente_repetida' && fila['repetida'] == true);
+      final definitiva = fila['reintentable'] == false &&
+          (resultado == 'rechazada' ||
+              resultado == 'revisar' ||
+              resultado == 'conflicto_contenido');
+      if (registro.attempt != null) {
+        final intento = registro.attempt!;
+        if (fila['registro_id'] != intento.operation['registro_id'] ||
+            fila['version'] != intento.operation['version']) continue;
+        final changed = await _pendientes.resolveAttempt(registro,
+            applied: aplicada,
+            definitive: definitiva,
+            error: aplicada
+                ? null
+                : definitiva
+                    ? motivo
+                    : 'Envío sin confirmación: $motivo');
+        final planId = registro.payload['plan_id'];
+        if (changed && planId is String) changedPlans.add(planId);
       } else {
-        await _pendientes.applySyncResult(registro, error: motivo);
-        if (resultado == 'revisar') {
-          enRevision++;
-        } else {
-          rechazadas++;
-        }
+        await _pendientes.applySyncResult(registro,
+            error: aplicada ? null : motivo);
+      }
+      if (aplicada) {
+        confirmadas++;
+      } else if (resultado == 'revisar' || !definitiva) {
+        enRevision++;
+      } else {
+        rechazadas++;
       }
     }
+    exigirSesion();
+    if (changedPlans.isNotEmpty)
+      AppServices.planningSyncChanges.value = changedPlans;
     return (confirmadas, enRevision, rechazadas);
   }
 
   Map<String, dynamic> _operacion(
       PendingRecord registro, String dispId, DateTime ahora) {
     final registroId = _registroIdDe(registro);
-    final clienteId =
-        CanonicalJson.uuidDesdeSemilla('cliente:$dispId:$registroId');
+    final clienteId = registro.kind == PendingKind.resultadoLote &&
+            registro.payload['intencion_v2'] == true
+        ? CanonicalJson.generarUuidV4()
+        : CanonicalJson.uuidDesdeSemilla('cliente:$dispId:$registroId');
     final linaje = registro.kind == PendingKind.visitaCampo ||
             registro.kind == PendingKind.resultadoLote
         ? null
@@ -1098,12 +1144,39 @@ class ApiPlanningRepository implements PlanningRepository {
 
   Future<List<Planning>> _bandeja(String bandeja) =>
       _llamar('Las planificaciones', () async {
-        final r =
-            await _api.get('/planificaciones', query: {'bandeja': bandeja});
-        return [
-          for (final p in (r?['items'] as List? ?? const []))
-            _registrarLotes(Map<String, dynamic>.from(p as Map)),
-        ];
+        final sesion = AppServices.session.value;
+        final paginar =
+            bandeja == 'recibidas' && sesion?.role == UserRole.tecnico;
+        final planes = <String, Planning>{};
+        final vistos = <String>{};
+        String? cursor;
+        do {
+          if (!identical(sesion, AppServices.session.value)) {
+            throw const SinSesionException();
+          }
+          final r = await _api.get('/planificaciones', query: {
+            'bandeja': bandeja,
+            if (cursor != null) 'cursor': cursor,
+          });
+          if (!identical(sesion, AppServices.session.value)) {
+            throw const SinSesionException();
+          }
+          if (r?['items'] is! List) {
+            throw const DataException(
+                'La bandeja no contiene una página válida.');
+          }
+          for (final item in r!['items'] as List) {
+            final plan =
+                _registrarLotes(Map<String, dynamic>.from(item as Map));
+            planes[plan.id] = plan;
+          }
+          cursor = paginar ? r['siguiente'] as String? : null;
+          if (cursor != null && (cursor.isEmpty || !vistos.add(cursor))) {
+            throw const DataException(
+                'El servidor devolvió un cursor repetido o inválido.');
+          }
+        } while (cursor != null);
+        return planes.values.toList();
       });
 
   @override
@@ -1247,6 +1320,13 @@ class ApiPlanningRepository implements PlanningRepository {
   Future<Planning> reportLotResult(String planningId, String lotName,
           {required bool executed, String? justification, String? lotId}) =>
       _llamar('Registrar el resultado del lote', () async {
+        final sesion = AppServices.session.value;
+        void exigirSesion() {
+          if (!identical(sesion, AppServices.session.value)) {
+            throw const SinSesionException();
+          }
+        }
+
         final motivo = justification?.trim();
         if (!executed && (motivo == null || motivo.isEmpty)) {
           throw const DataException('Escribe por qué no se ejecutó.');
@@ -1276,6 +1356,7 @@ class ApiPlanningRepository implements PlanningRepository {
         }
         final r = await _api.post(
           '$ruta/lotes/${Uri.encodeComponent(loteId)}/resultado',
+          requireSession: exigirSesion,
           body: {
             'plal_estado': executed ? 'ejecutada' : 'no_ejecutada',
             'plal_observacion':
@@ -1327,6 +1408,7 @@ class ApiPlanningRepository implements PlanningRepository {
       lotId: loteId,
       payload: {
         'plan_id': planningId,
+        'intencion_v2': true,
         'plal_sync_id': sync,
         'lote_id': loteIdNumerico ?? loteId,
         'lot_name': nombreVisible,

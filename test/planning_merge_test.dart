@@ -6,6 +6,7 @@ import 'package:vigilancia_durazno/app/routes.dart';
 import 'package:vigilancia_durazno/core/widgets/widgets.dart';
 import 'package:vigilancia_durazno/data/app_services.dart';
 import 'package:vigilancia_durazno/data/local/pending_store.dart';
+import 'package:vigilancia_durazno/data/local/planning_detail_cache.dart';
 import 'package:vigilancia_durazno/data/models/planning.dart';
 import 'package:vigilancia_durazno/data/repositories/field_repositories.dart';
 import 'package:vigilancia_durazno/features/planning/planning_detail_screen.dart';
@@ -698,6 +699,122 @@ void main() {
       'plal_estado': 'ejecutada',
       'plal_observacion': null,
     });
+  });
+
+  test(
+      'un ID incorrecto no cae al nombre y el borrador no reescribe el detalle confirmado',
+      () async {
+    const sync = '4869b290-ac63-4d8c-aaf6-b62ddcc99b97';
+    final detalle = {
+      ..._resumenTecnico,
+      'resultados_lote': [
+        {
+          'lote_id': 12,
+          'lote_codigo': 'C',
+          'plal_estado': 'pendiente',
+          'plal_sync_id': sync
+        },
+      ],
+    };
+    await _cargarBandeja(_resumenTecnico, 'TECNICO', detalle: detalle);
+    final ctrl = PlanningInboxController.instance;
+    await ctrl.loadDetail('7');
+    AppServices.isOnline.value = false;
+    addTearDown(() => AppServices.isOnline.value = true);
+    expect(
+        await ctrl.reportLotResult('7', 'Lote C', lotId: '99', executed: true),
+        isFalse);
+    expect(await AppServices.pending.forOwner('3'), isEmpty);
+    expect(
+        await ctrl.reportLotResult('7', 'Lote C', lotId: '12', executed: true),
+        isTrue);
+    final cache = PlanningDetailCache(database: AppServices.offline);
+    final confirmado = (await cache.read('3', '7'))!;
+    expect(Planning.fromJson(confirmado.datos).resultOf('Lote C'),
+        LotResult.pendiente);
+    expect(ctrl.byId('7')?.resultOf('Lote C'), LotResult.ejecutada);
+  });
+
+  test('recupera una captura antigua sólo con plan y lote inequívocos',
+      () async {
+    const sync = '4869b290-ac63-4d8c-aaf6-b62ddcc99b97';
+    final detalle = {
+      ..._resumenTecnico,
+      'resultados_lote': [
+        {
+          'lote_id': 12,
+          'lote_codigo': 'C',
+          'plal_estado': 'pendiente',
+          'plal_sync_id': sync
+        },
+      ],
+    };
+    await _cargarBandeja(_resumenTecnico, 'TECNICO', detalle: detalle);
+    for (final id in ['identificada', 'sólo-nombre']) {
+      await AppServices.pending.put(PendingRecord(
+        id: id,
+        ownerId: '3',
+        kind: PendingKind.resultadoLote,
+        label: 'Captura anterior',
+        observedAt: DateTime.utc(2026, 11, 22),
+        payload: {
+          'plan_id': '7',
+          if (id == 'identificada') 'lote_id': 12,
+          'lot_name': 'Lote C',
+          'plal_estado': 'no_ejecutada',
+          'plal_observacion': _justificacion
+        },
+      ));
+    }
+    await PlanningInboxController.instance.loadDetail('7');
+    final cola = await AppServices.pending.forOwner('3');
+    expect(cola, hasLength(2));
+    final recuperada = cola.singleWhere((r) => r.id == 'plal-$sync');
+    expect(recuperada.payload['plal_observacion'], _justificacion);
+    expect(recuperada.payload['plal_sync_id'], sync);
+    expect(
+        cola.singleWhere((r) => r.id == 'sólo-nombre').payload['plal_sync_id'],
+        isNull);
+  });
+
+  test('un acuse actualiza el detalle confirmado sin reabrir la pantalla',
+      () async {
+    const sync = '4869b290-ac63-4d8c-aaf6-b62ddcc99b97';
+    final backend = await _cargarBandeja(_resumenTecnico, 'TECNICO', detalle: {
+      ..._resumenTecnico,
+      'resultados_lote': [
+        {
+          'lote_id': 12,
+          'lote_codigo': 'C',
+          'plal_estado': 'pendiente',
+          'plal_sync_id': sync
+        },
+      ],
+    });
+    final ctrl = PlanningInboxController.instance;
+    await ctrl.loadDetail('7');
+    AppServices.isOnline.value = false;
+    addTearDown(() => AppServices.isOnline.value = true);
+    expect(
+        await ctrl.reportLotResult('7', 'Lote C', lotId: '12', executed: true),
+        isTrue);
+    final confirmado = Completer<void>();
+    void observar() {
+      if (!confirmado.isCompleted &&
+          ctrl.confirmedById('7')?.status == PlanningStatus.completada) {
+        confirmado.complete();
+      }
+    }
+
+    ctrl.addListener(observar);
+    addTearDown(() => ctrl.removeListener(observar));
+    backend.syncIdsPlanificacionLote.add(sync);
+    backend.respuestasExtra['GET /planificaciones/7'] = _planCompletado;
+    AppServices.isOnline.value = true;
+    await AppServices.sync.push();
+    await confirmado.future.timeout(const Duration(seconds: 2));
+    expect(ctrl.hasPendingResult('7', sync), isFalse);
+    expect(ctrl.byId('7')?.status, PlanningStatus.completada);
   });
 
   test('el detalle del servidor no oculta un resultado local pendiente',
