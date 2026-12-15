@@ -40,7 +40,15 @@ class _PlanningDetailScreenState extends State<PlanningDetailScreen> {
   }
 
   void _requestDetail() {
-    _detailRequest = _esTecnico ? _ctrl.loadDetail(widget.planningId) : null;
+    if (!_esTecnico) {
+      _detailRequest = null;
+      return;
+    }
+    if (!AppServices.isOnline.value && _ctrl.hasDetail(widget.planningId)) {
+      _detailRequest = null;
+      return;
+    }
+    _detailRequest = _ctrl.loadDetail(widget.planningId);
   }
 
   Widget _detailBody({required WidgetBuilder builder}) {
@@ -102,6 +110,18 @@ class _PlanningDetailScreenState extends State<PlanningDetailScreen> {
     } else {
       AppMessenger.error('No se pudo aceptar', message: _ctrl.error);
     }
+  }
+
+  void _openReport(Planning p, PlanningLot lot) {
+    if (lot.id == null) return;
+    Navigator.of(context).pushNamed(
+      AppRoutes.planningReportResult,
+      arguments: ReportLotResultArgs(
+        planningId: p.id,
+        lotName: lot.label,
+        lotId: lot.id,
+      ),
+    );
   }
 
   @override
@@ -184,6 +204,17 @@ class _PlanningDetailScreenState extends State<PlanningDetailScreen> {
                   ),
                 ],
 
+                // --- Resultados locales pendientes de confirmar ---
+                if (_esTecnico && _ctrl.hasPendingResults(p.id)) ...[
+                  const SizedBox(height: AppSpacing.lg),
+                  const AlertBanner(
+                    type: AlertType.warning,
+                    title: 'Resultados pendientes de enviar',
+                    message:
+                        'La actividad solo se completa con la confirmación del servidor. Las capturas locales se muestran aparte.',
+                  ),
+                ],
+
                 // Cada tarjeta reúne el estado, la justificación y la acción del lote.
                 if (p.target == PlanningTarget.tecnico &&
                     p.lotNames.isNotEmpty) ...[
@@ -200,28 +231,54 @@ class _PlanningDetailScreenState extends State<PlanningDetailScreen> {
                             children: [
                               Expanded(
                                   child: Text(lot.label, style: AppText.h3)),
-                              Text(lot.result.label, style: AppText.caption),
+                              Text(
+                                _ctrl
+                                        .confirmedById(p.id)
+                                        ?.assignedLots
+                                        .where((l) => l.id == lot.id)
+                                        .singleOrNull
+                                        ?.result
+                                        .label ??
+                                    lot.result.label,
+                                style: AppText.caption,
+                              ),
                             ],
                           ),
+                          if (_ctrl.localStatus(p.id, lot.syncId)
+                              case final status?) ...[
+                            const SizedBox(height: 6),
+                            Text(status,
+                                style: AppText.caption
+                                    .copyWith(color: AppColors.warningStrong)),
+                          ],
                           if (lot.justification?.isNotEmpty == true) ...[
                             const SizedBox(height: 6),
                             Text(lot.justification!, style: AppText.bodySm),
                           ],
                           if (_esTecnico &&
                               p.status == PlanningStatus.pendiente &&
+                              lot.id != null &&
+                              _ctrl
+                                      .confirmedById(p.id)
+                                      ?.assignedLots
+                                      .where((l) => l.id == lot.id)
+                                      .singleOrNull
+                                      ?.result ==
+                                  LotResult.pendiente &&
+                              _ctrl.hasPendingResult(p.id, lot.syncId)) ...[
+                            const SizedBox(height: AppSpacing.md),
+                            SecondaryButton(
+                              label: 'Corregir resultado',
+                              onPressed: () => _openReport(p, lot),
+                            ),
+                          ] else if (_esTecnico &&
+                              p.status == PlanningStatus.pendiente &&
                               lot.result == LotResult.pendiente &&
                               lot.id != null) ...[
                             const SizedBox(height: AppSpacing.md),
                             SecondaryButton(
                               label: 'Informar resultado',
-                              onPressed: () => Navigator.of(context).pushNamed(
-                                AppRoutes.planningReportResult,
-                                arguments: ReportLotResultArgs(
-                                  planningId: p.id,
-                                  lotName: lot.label,
-                                  lotId: lot.id,
-                                ),
-                              ),
+                              onPressed: () => _openReport(p, lot),
                             ),
                           ],
                         ],

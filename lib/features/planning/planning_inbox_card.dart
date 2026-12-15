@@ -24,7 +24,8 @@ class _PlanningInboxCardState extends State<PlanningInboxCard> {
   void initState() {
     super.initState();
     if (_ctrl.items.isEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _ctrl.load());
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _ctrl.load(prepareOffline: true));
     }
   }
 
