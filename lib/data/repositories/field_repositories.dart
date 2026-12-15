@@ -11,8 +11,9 @@ import '../models/visit.dart';
 
 /// Error controlado con mensaje para mostrar al usuario.
 class DataException implements Exception {
-  const DataException(this.message);
+  const DataException(this.message, {this.status});
   final String message;
+  final int? status;
   @override
   String toString() => message;
 }

@@ -109,9 +109,12 @@ class ApiClient {
   }
 
   /// [auth] = false para las rutas públicas (login, recuperación).
+  /// [requireSession] may abort an owner-scoped write after asynchronous token reads.
   Future<Map<String, dynamic>?> post(String path,
-      {Object? body, bool auth = true}) async {
-    final r = (await _send('POST', path, body: body, auth: auth)).datos;
+      {Object? body, bool auth = true, void Function()? requireSession}) async {
+    final r = (await _send('POST', path,
+            body: body, auth: auth, requireSession: requireSession))
+        .datos;
     return r is Map<String, dynamic> ? r : null;
   }
 
@@ -129,6 +132,7 @@ class ApiClient {
     bool reintento = false,
     String? etag,
     bool aceptarNoModificado = false,
+    void Function()? requireSession,
   }) async {
     final headers = <String, String>{
       'Accept': 'application/json',
@@ -137,6 +141,7 @@ class ApiClient {
       if (etag != null) 'If-None-Match': etag,
     };
     final token = auth ? await store.accessToken : null;
+    requireSession?.call();
     if (token != null) headers['Authorization'] = 'Bearer $token';
 
     // SEGURIDAD: sin redirecciones automáticas. Una redirección podría reenviar el token Bearer a
@@ -164,17 +169,19 @@ class ApiClient {
       );
     }
 
+    requireSession?.call();
     if (res.statusCode == 401 &&
         token != null &&
         !reintento &&
-        await _renovar()) {
+        await _renovar(requireSession)) {
       return _send(method, path,
           body: body,
           query: query,
           auth: auth,
           reintento: true,
           etag: etag,
-          aceptarNoModificado: aceptarNoModificado);
+          aceptarNoModificado: aceptarNoModificado,
+          requireSession: requireSession);
     }
     if (aceptarNoModificado && res.statusCode == 304) {
       return _Respuesta(304, null, etag);
@@ -190,18 +197,19 @@ class ApiClient {
       res.headers['etag'] ?? res.headers['ETag'];
 
   /// Una sola renovación a la vez aunque fallen varias peticiones juntas.
-  Future<bool> _renovar() {
+  Future<bool> _renovar(void Function()? requireSession) {
     final enCurso = _renovando;
     if (enCurso != null) return enCurso;
-    final nueva = _renovarAhora();
+    final nueva = _renovarAhora(requireSession);
     _renovando = nueva;
     nueva.whenComplete(() => _renovando = null);
     return nueva;
   }
 
-  Future<bool> _renovarAhora() async {
+  Future<bool> _renovarAhora(void Function()? requireSession) async {
     try {
       final refresco = await store.refreshToken;
+      requireSession?.call();
       if (refresco == null) return false;
       final peticion = http.Request('POST', uri('/auth/refresco'))
         ..followRedirects = false
@@ -210,6 +218,7 @@ class ApiClient {
         ..body = jsonEncode({'token_refresco': refresco});
       final res = await http.Response.fromStream(
           await _http.send(peticion).timeout(ApiConfig.timeout));
+      requireSession?.call();
       final data = _json(res);
       if (res.statusCode != 200 || data == null || data['token'] is! String) {
         await store.clearTokens();

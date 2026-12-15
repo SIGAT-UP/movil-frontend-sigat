@@ -1,9 +1,43 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:vigilancia_durazno/app/routes.dart';
+import 'package:vigilancia_durazno/data/api/api_client.dart';
+import 'package:vigilancia_durazno/data/api/secure_store.dart';
 import 'package:vigilancia_durazno/data/models/user_session.dart';
 
-/// Comprobaciones de las correcciones de seguridad S-01 y S-04.
+class _TokenEnEspera extends SecureStore {
+  final resultado = Completer<String?>();
+
+  @override
+  Future<String?> get accessToken => resultado.future;
+}
+
+/// Comprobaciones de seguridad y separación de sesión.
 void main() {
+  test('cambiar de cuenta durante la lectura del token impide enviar el POST',
+      () async {
+    final store = _TokenEnEspera();
+    var solicitudes = 0;
+    var mismaCuenta = true;
+    final client = ApiClient(
+        store: store,
+        baseUrl: 'https://example.invalid',
+        client: MockClient((_) async {
+          solicitudes++;
+          return http.Response('{}', 200);
+        }));
+    final escritura =
+        client.post('/sincronizacion/lotes', body: {}, requireSession: () {
+      if (!mismaCuenta) throw StateError('La cuenta cambió.');
+    });
+    mismaCuenta = false;
+    store.resultado.complete('token-prueba');
+    await expectLater(escritura, throwsStateError);
+    expect(solicitudes, 0);
+  });
   group('S-01 · Rol desconocido no se trata como Técnico', () {
     test('reconoce los roles válidos', () {
       expect(UserRole.fromString('tecnico'), UserRole.tecnico);

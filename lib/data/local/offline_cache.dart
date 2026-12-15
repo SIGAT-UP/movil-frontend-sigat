@@ -11,7 +11,8 @@ class OfflineCache {
   final String _clave;
   final OfflineDatabase _db;
 
-  Future<void> save(String owner, String id, Map<String, dynamic> datos) async {
+  Future<void> save(String owner, String id, Map<String, dynamic> datos,
+      {bool requireDurableWrite = false}) async {
     if (!RecordOwner.esValido(owner)) return;
     try {
       await _db.update(_clave, (texto) {
@@ -23,6 +24,7 @@ class OfflineCache {
         return jsonEncode(todos);
       });
     } catch (_) {
+      if (requireDurableWrite) rethrow;
       // La consulta en línea ya funcionó; un fallo del respaldo no la invalida.
     }
   }

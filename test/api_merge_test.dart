@@ -321,16 +321,194 @@ void main() {
       'plan-1',
       loteId: '12',
       syncId: syncLote,
+      lotName: 'Lote Norte',
       executed: true,
     );
+    final cola = await AppServices.pending.forOwner('5');
+    final guardado =
+        cola.singleWhere((r) => r.kind == PendingKind.resultadoLote);
+    expect(guardado.payload['plan_id'], 'plan-1');
+    expect(guardado.payload['plal_sync_id'], syncLote);
+    expect(guardado.payload['lote_id'], 12);
+    expect(guardado.payload['lot_name'], 'Lote Norte');
+    expect(guardado.payload['plal_estado'], 'ejecutada');
+    expect(guardado.payload['plal_observacion'], isNull);
+    expect(DateTime.tryParse(guardado.payload['t_observacion'] as String),
+        isNotNull);
+    final pendientesAntes = await AppServices.sync.getPending();
+    expect(
+      pendientesAntes.where((p) => p.label.contains('Lote Norte')),
+      hasLength(1),
+    );
+
+    backend.syncIdsPlanificacionLote.add(syncLote);
     await AppServices.sync.push();
 
     final op = backend.operacionesRecibidas.last;
     expect(op['entidad'], 'planificacion_lote');
+    expect(op['accion'], 'crear');
     expect(op['registro_id'], syncLote);
     expect(op['linaje'], isNull);
+    expect(op['hash_contenido'], matches(RegExp(r'^[0-9a-f]{64}$')));
     expect(op['datos'], {'plal_estado': 'ejecutada', 'plal_observacion': null});
     expect(await AppServices.sync.getPending(), isEmpty);
+  });
+
+  test('sin plal_sync_id del servidor no se encola ningún resultado', () async {
+    await expectLater(
+      AppServices.plannings.queueLotResult(
+        'plan-9',
+        loteId: '15',
+        syncId: '',
+        lotName: 'Lote Sur',
+        executed: true,
+      ),
+      throwsA(isA<DataException>().having((e) => e.message, 'mensaje',
+          contains('identificador de sincronización'))),
+    );
+    await expectLater(
+      AppServices.plannings.queueLotResult(
+        'plan-9',
+        loteId: '15',
+        syncId: 'no-es-un-uuid',
+        lotName: 'Lote Sur',
+        executed: true,
+      ),
+      throwsA(isA<DataException>()
+          .having((e) => e.message, 'mensaje', contains('no es válido'))),
+    );
+    final resultados = (await AppServices.pending.forOwner('5'))
+        .where((p) => p.kind == PendingKind.resultadoLote);
+    expect(resultados, isEmpty);
+    expect(backend.operacionesRecibidas, isEmpty);
+  });
+
+  test('un resultado viejo sin plal_sync_id se conserva y no se envía',
+      () async {
+    await AppServices.pending.put(PendingRecord(
+      id: 'plal-huerfano',
+      ownerId: '5',
+      kind: PendingKind.resultadoLote,
+      label: 'Lote Viejo · ejecutada',
+      observedAt: DateTime(2026, 11, 1),
+      lotId: '12',
+      payload: const {
+        'plan_id': 'plan-1',
+        'lote_id': 12,
+        'lot_name': 'Lote Viejo',
+        'plal_estado': 'ejecutada',
+      },
+    ));
+
+    final pendientes = await AppServices.sync.getPending();
+    expect(pendientes.singleWhere((p) => p.id == 'plal-huerfano').lastError,
+        contains('identificador del servidor'));
+    final resultados = (await AppServices.pending.forOwner('5'))
+        .where((p) => p.kind == PendingKind.resultadoLote);
+    expect(resultados.single.payload['plal_estado'], 'ejecutada');
+    await AppServices.sync.push();
+    expect(
+      backend.operacionesRecibidas
+          .where((o) => o['entidad'] == 'planificacion_lote'),
+      isEmpty,
+    );
+  });
+
+  test('el servidor rechaza un planificacion_lote con sync id desconocido',
+      () async {
+    await AppServices.plannings.queueLotResult(
+      'plan-1',
+      loteId: '12',
+      syncId: syncLote,
+      lotName: 'Lote Norte',
+      executed: true,
+    );
+    await AppServices.sync.push();
+
+    final op = backend.operacionesRecibidas
+        .singleWhere((o) => o['entidad'] == 'planificacion_lote');
+    expect(op['registro_id'], syncLote);
+    final pendiente = (await AppServices.sync.getPending())
+        .singleWhere((p) => p.label.contains('Lote Norte'));
+    expect(pendiente.lastError, contains('plal_sync_id'));
+  });
+
+  test('una edición tras rechazo envía otra operación sobre el mismo resultado',
+      () async {
+    backend.syncIdsPlanificacionLote.add(syncLote);
+    backend.rechazadas[syncLote] = 'Rechazo de prueba';
+    await AppServices.plannings.queueLotResult('plan-1',
+        loteId: '12', syncId: syncLote, executed: true);
+    await AppServices.sync.push();
+    final primera = backend.operacionesRecibidas.last;
+    await AppServices.sync.push();
+    expect(
+        backend.operacionesRecibidas.where((o) => o['registro_id'] == syncLote),
+        hasLength(1));
+
+    backend.rechazadas.remove(syncLote);
+    await AppServices.plannings.queueLotResult('plan-1',
+        loteId: '12',
+        syncId: syncLote,
+        executed: false,
+        justification: 'Lluvia');
+    await AppServices.sync.push();
+    final corregida = backend.operacionesRecibidas.last;
+    expect(corregida['registro_id'], syncLote);
+    expect(corregida['cliente_id'], isNot(primera['cliente_id']));
+    expect(corregida['accion'], 'crear');
+    expect(corregida['version'], 1);
+    expect(await AppServices.sync.getPending(), isEmpty);
+  });
+
+  test(
+      'un acuse perdido reenvía el mismo intento y no retira la edición posterior',
+      () async {
+    backend.syncIdsPlanificacionLote.add(syncLote);
+    await AppServices.plannings.queueLotResult('plan-1',
+        loteId: '12', syncId: syncLote, executed: true);
+    backend.perderProximoAcuse = true;
+    await expectLater(AppServices.sync.push(), throwsA(isA<DataException>()));
+    final enviado = backend.operacionesRecibidas.last;
+    final reabierta = SqlitePendingStore(database: AppServices.offline);
+    expect(
+        (await reabierta.forOwner('5'))
+            .singleWhere((r) => r.kind == PendingKind.resultadoLote)
+            .attempt
+            ?.operation,
+        enviado);
+    expect(await reabierta.forOwner('otra-cuenta'), isEmpty);
+
+    await AppServices.plannings.queueLotResult('plan-1',
+        loteId: '12',
+        syncId: syncLote,
+        executed: false,
+        justification: 'Lluvia');
+    await AppServices.sync.push();
+    expect(backend.operacionesRecibidas.last, enviado);
+    expect(
+        backend.registrosAplicados.where((id) => id == syncLote), hasLength(1));
+    final conservada = (await reabierta.forOwner('5')).single;
+    expect(conservada.payload['plal_observacion'], 'Lluvia');
+    expect(conservada.lastError, contains('confirmó la captura anterior'));
+  });
+
+  test('la repetición de un rechazo cuyo acuse se perdió conserva la captura',
+      () async {
+    backend.syncIdsPlanificacionLote.add(syncLote);
+    backend.rechazadas[syncLote] = 'No permitido';
+    await AppServices.plannings.queueLotResult('plan-1',
+        loteId: '12', syncId: syncLote, executed: true);
+    backend.perderProximoAcuse = true;
+    await expectLater(AppServices.sync.push(), throwsA(isA<DataException>()));
+    final enviado = backend.operacionesRecibidas.last;
+    final resumen = await AppServices.sync.push();
+    expect(resumen.rechazadas, 1);
+    expect(backend.operacionesRecibidas.last, enviado);
+    expect(backend.registrosAplicados, isNot(contains(syncLote)));
+    final registro = (await AppServices.pending.forOwner('5')).single;
+    expect(registro.rejected, isTrue);
+    expect(registro.lastError, 'No permitido');
   });
 
   test('el resultado sin conexión conserva la justificación al reenviarse',
@@ -342,6 +520,7 @@ void main() {
       executed: false,
       justification: 'Lluvia toda la mañana',
     );
+    backend.syncIdsPlanificacionLote.add(syncLote);
     await AppServices.sync.push();
 
     expect(backend.operacionesRecibidas.last['datos'], {
