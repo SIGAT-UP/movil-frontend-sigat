@@ -1,9 +1,43 @@
-﻿import 'package:flutter_test/flutter_test.dart';
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:vigilancia_durazno/app/routes.dart';
+import 'package:vigilancia_durazno/data/api/api_client.dart';
+import 'package:vigilancia_durazno/data/api/secure_store.dart';
 import 'package:vigilancia_durazno/data/models/user_session.dart';
 
-/// Comprobaciones de las correcciones de seguridad S-01 y S-04.
+class _TokenEnEspera extends SecureStore {
+  final resultado = Completer<String?>();
+
+  @override
+  Future<String?> get accessToken => resultado.future;
+}
+
+/// Comprobaciones de seguridad y separación de sesión.
 void main() {
+  test('cambiar de cuenta durante la lectura del token impide enviar el POST',
+      () async {
+    final store = _TokenEnEspera();
+    var solicitudes = 0;
+    var mismaCuenta = true;
+    final client = ApiClient(
+        store: store,
+        baseUrl: 'https://example.invalid',
+        client: MockClient((_) async {
+          solicitudes++;
+          return http.Response('{}', 200);
+        }));
+    final escritura =
+        client.post('/sincronizacion/lotes', body: {}, requireSession: () {
+      if (!mismaCuenta) throw StateError('La cuenta cambió.');
+    });
+    mismaCuenta = false;
+    store.resultado.complete('token-prueba');
+    await expectLater(escritura, throwsStateError);
+    expect(solicitudes, 0);
+  });
   group('S-01 · Rol desconocido no se trata como Técnico', () {
     test('reconoce los roles válidos', () {
       expect(UserRole.fromString('tecnico'), UserRole.tecnico);
@@ -30,12 +64,14 @@ void main() {
 
   group('Separación de roles en las rutas', () {
     test('el productor no puede abrir rutas del técnico', () {
-      expect(AppRoutes.canAccess(AppRoutes.registerReading, UserRole.productor), isFalse);
+      expect(AppRoutes.canAccess(AppRoutes.registerReading, UserRole.productor),
+          isFalse);
       expect(AppRoutes.canAccess(AppRoutes.lots, UserRole.productor), isFalse);
     });
 
     test('el técnico no puede abrir rutas del productor', () {
-      expect(AppRoutes.canAccess(AppRoutes.producerHarvest, UserRole.tecnico), isFalse);
+      expect(AppRoutes.canAccess(AppRoutes.producerHarvest, UserRole.tecnico),
+          isFalse);
     });
 
     test('sin sesión no se accede a rutas con dueño', () {
@@ -43,27 +79,37 @@ void main() {
     });
 
     test('los avisos son accesibles para cualquier rol autenticado', () {
-      expect(AppRoutes.canAccess(AppRoutes.notifications, UserRole.tecnico), isTrue);
-      expect(AppRoutes.canAccess(AppRoutes.notifications, UserRole.productor), isTrue);
+      expect(AppRoutes.canAccess(AppRoutes.notifications, UserRole.tecnico),
+          isTrue);
+      expect(AppRoutes.canAccess(AppRoutes.notifications, UserRole.productor),
+          isTrue);
     });
 
     test('nadie más entra a las rutas del agrónomo', () {
-      expect(AppRoutes.canAccess(AppRoutes.agroPlanningHub, UserRole.tecnico), isFalse);
-      expect(AppRoutes.canAccess(AppRoutes.agroRecords, UserRole.productor), isFalse);
+      expect(AppRoutes.canAccess(AppRoutes.agroPlanningHub, UserRole.tecnico),
+          isFalse);
+      expect(AppRoutes.canAccess(AppRoutes.agroRecords, UserRole.productor),
+          isFalse);
       expect(AppRoutes.canAccess(AppRoutes.agroLotSummary, null), isFalse);
-      expect(AppRoutes.canAccess(AppRoutes.agroLotSummary, UserRole.agronomo), isTrue);
+      expect(AppRoutes.canAccess(AppRoutes.agroLotSummary, UserRole.agronomo),
+          isTrue);
     });
 
     test('el agrónomo no entra a las rutas de campo', () {
-      expect(AppRoutes.canAccess(AppRoutes.registerReading, UserRole.agronomo), isFalse);
-      expect(AppRoutes.canAccess(AppRoutes.producerHarvest, UserRole.agronomo), isFalse);
+      expect(AppRoutes.canAccess(AppRoutes.registerReading, UserRole.agronomo),
+          isFalse);
+      expect(AppRoutes.canAccess(AppRoutes.producerHarvest, UserRole.agronomo),
+          isFalse);
     });
 
     test('las planificaciones exigen sesión con un rol reconocido', () {
-      expect(AppRoutes.canAccess(AppRoutes.planningList, UserRole.tecnico), isTrue);
-      expect(AppRoutes.canAccess(AppRoutes.planningList, UserRole.productor), isTrue);
+      expect(AppRoutes.canAccess(AppRoutes.planningList, UserRole.tecnico),
+          isTrue);
+      expect(AppRoutes.canAccess(AppRoutes.planningList, UserRole.productor),
+          isTrue);
       expect(AppRoutes.canAccess(AppRoutes.planningList, null), isFalse);
-      expect(AppRoutes.canAccess(AppRoutes.planningList, UserRole.desconocido), isFalse);
+      expect(AppRoutes.canAccess(AppRoutes.planningList, UserRole.desconocido),
+          isFalse);
     });
   });
 
@@ -93,4 +139,3 @@ void main() {
     });
   });
 }
-

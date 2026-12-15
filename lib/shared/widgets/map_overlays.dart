@@ -32,7 +32,8 @@ class MapPlaceholder extends StatelessWidget {
 class _GridPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
-    canvas.drawRect(Offset.zero & size, Paint()..color = AppColors.mapPlaceholder);
+    canvas.drawRect(
+        Offset.zero & size, Paint()..color = AppColors.mapPlaceholder);
     final p = Paint()
       ..color = AppColors.mapGrid
       ..strokeWidth = 1;
@@ -50,7 +51,11 @@ class _GridPainter extends CustomPainter {
 
 /// Contenedor blanco flotante con sombra (base de los overlays del mapa).
 class MapFloatingCard extends StatelessWidget {
-  const MapFloatingCard({super.key, required this.child, this.padding = const EdgeInsets.all(10), this.radius = 12});
+  const MapFloatingCard(
+      {super.key,
+      required this.child,
+      this.padding = const EdgeInsets.all(10),
+      this.radius = 12});
   final Widget child;
   final EdgeInsetsGeometry padding;
   final double radius;
@@ -69,7 +74,12 @@ class MapFloatingCard extends StatelessWidget {
 
 /// Barra superior: "← Mapa del predio / Finca El Mirador    [≡ Lista]".
 class MapTopBar extends StatelessWidget {
-  const MapTopBar({super.key, required this.title, this.subtitle, this.onBack, this.onList});
+  const MapTopBar(
+      {super.key,
+      required this.title,
+      this.subtitle,
+      this.onBack,
+      this.onList});
   final String title;
   final String? subtitle;
   final VoidCallback? onBack;
@@ -95,8 +105,7 @@ class MapTopBar extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(title, style: AppText.title),
-                if (subtitle != null)
-                  Text(subtitle!, style: AppText.caption),
+                if (subtitle != null) Text(subtitle!, style: AppText.caption),
               ],
             ),
           ),
@@ -149,9 +158,16 @@ class MapLegend extends StatelessWidget {
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Container(width: 8, height: 8, decoration: BoxDecoration(color: i.color, shape: BoxShape.circle)),
+                Container(
+                    width: 8,
+                    height: 8,
+                    decoration:
+                        BoxDecoration(color: i.color, shape: BoxShape.circle)),
                 const SizedBox(width: 4),
-                Text(i.label, style: AppText.micro.copyWith(fontWeight: FontWeight.w600, color: AppColors.textPrimary)),
+                Text(i.label,
+                    style: AppText.micro.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.textPrimary)),
               ],
             ),
         ],
@@ -160,15 +176,26 @@ class MapLegend extends StatelessWidget {
   }
 }
 
-/// Botones redondos de la derecha: +, −, capas, mi ubicación.
+/// Controles de zoom y visibilidad de capas.
 class MapControls extends StatelessWidget {
-  const MapControls({super.key, this.onZoomIn, this.onZoomOut, this.onLayers, this.onLocate});
+  const MapControls({
+    super.key,
+    this.onZoomIn,
+    this.onZoomOut,
+    this.onLayers,
+    this.onLocate,
+    this.onBackground,
+    this.webBackground = false,
+  });
   final VoidCallback? onZoomIn;
   final VoidCallback? onZoomOut;
   final VoidCallback? onLayers;
   final VoidCallback? onLocate;
+  final VoidCallback? onBackground;
+  final bool webBackground;
 
-  Widget _btn(IconData icon, String tip, VoidCallback? onTap, {Color? color}) => Padding(
+  Widget _btn(IconData icon, String tip, VoidCallback? onTap, {Color? color}) =>
+      Padding(
         padding: const EdgeInsets.only(bottom: 10),
         child: AppIconButton(
           icon: icon,
@@ -186,14 +213,22 @@ class MapControls extends StatelessWidget {
           _btn(Icons.add, 'Acercar', onZoomIn),
           _btn(Icons.remove, 'Alejar', onZoomOut),
           _btn(Icons.layers_outlined, 'Capas', onLayers),
-          _btn(Icons.my_location, 'Mi ubicación', onLocate, color: AppColors.info),
+          if (onBackground != null)
+            _btn(
+              webBackground ? Icons.public : Icons.map_outlined,
+              webBackground ? 'Usar fondo sin conexión' : 'Usar fondo web',
+              onBackground,
+            ),
+          if (onLocate != null)
+            _btn(Icons.my_location, 'Mi ubicación', onLocate),
         ],
       );
 }
 
 /// Botones inferiores: "Escanear trampa" y "# Ingresar código ICA".
 class MapActionBar extends StatelessWidget {
-  const MapActionBar({super.key, required this.onScan, required this.onEnterCode});
+  const MapActionBar(
+      {super.key, required this.onScan, required this.onEnterCode});
   final VoidCallback onScan;
   final VoidCallback onEnterCode;
 
@@ -238,7 +273,7 @@ class MapOfflineBanner extends StatelessWidget {
       );
 }
 
-/// S04d — "Mapa satelital no descargado".
+/// Descarga del paquete de campo para usar el mapa sin conexión.
 class MapDownloadCard extends StatelessWidget {
   const MapDownloadCard({
     super.key,
@@ -246,12 +281,16 @@ class MapDownloadCard extends StatelessWidget {
     required this.downloading,
     required this.progress,
     this.error,
+    required this.requiereActualizacion,
+    required this.online,
   });
 
   final VoidCallback onDownload;
   final bool downloading;
   final double progress;
   final String? error;
+  final bool requiereActualizacion;
+  final bool online;
 
   @override
   Widget build(BuildContext context) {
@@ -262,23 +301,45 @@ class MapDownloadCard extends StatelessWidget {
         children: [
           const SoftIconCircle(icon: Icons.download_outlined),
           const SizedBox(height: 12),
-          const Text('Mapa satelital no descargado',
-              textAlign: TextAlign.center, style: AppText.h3),
+          Text(
+            requiereActualizacion
+                ? 'Hay una actualización del mapa'
+                : 'Mapa del predio sin descargar',
+            textAlign: TextAlign.center,
+            style: AppText.h3,
+          ),
           const SizedBox(height: 6),
-          const Text(
-            'Los límites de lotes y trampas siguen disponibles. Descargue el mapa con conexión antes de la próxima visita.',
+          Text(
+            requiereActualizacion
+                ? 'La copia guardada dejó de estar vigente. Descarga el paquete vigente para volver a usar el mapa.'
+                : 'Descarga el predio, sus lotes, celdas y trampas para verlos sin conexión.',
             textAlign: TextAlign.center,
             style: AppText.caption,
           ),
+          if (!online) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'Conéctate a Internet para continuar.',
+              textAlign: TextAlign.center,
+              style: AppText.caption,
+            ),
+          ],
           if (error != null) ...[
             const SizedBox(height: 12),
             AlertBanner(title: 'No se pudo descargar', message: error),
           ],
           const SizedBox(height: 16),
           if (downloading) ...[
-            ProgressHeader(label: 'Descargando mapa...', trailing: '${(progress * 100).round()} %', value: progress),
+            ProgressHeader(
+                label: 'Descargando mapa...',
+                trailing: '${(progress * 100).round()} %',
+                value: progress),
           ] else
-            SecondaryButton(label: 'Descargar Mapa', onPressed: onDownload),
+            SecondaryButton(
+              label:
+                  requiereActualizacion ? 'Actualizar mapa' : 'Descargar Mapa',
+              onPressed: online ? onDownload : null,
+            ),
         ],
       ),
     );
@@ -287,7 +348,8 @@ class MapDownloadCard extends StatelessWidget {
 
 /// S04a — Hoja inferior al tocar un lote en el mapa.
 class LotMapSheet extends StatelessWidget {
-  const LotMapSheet({super.key, required this.lot, required this.onViewDetail, this.onClose});
+  const LotMapSheet(
+      {super.key, required this.lot, required this.onViewDetail, this.onClose});
   final Lot lot;
   final VoidCallback onViewDetail;
   final VoidCallback? onClose;
@@ -303,12 +365,16 @@ class LotMapSheet extends StatelessWidget {
         children: [
           Row(children: [
             Expanded(child: Text(lot.name, style: AppText.h3)),
-            if (onClose != null) IconButton(onPressed: onClose, icon: const Icon(Icons.close, size: 18)),
+            if (onClose != null)
+              IconButton(
+                  onPressed: onClose, icon: const Icon(Icons.close, size: 18)),
           ]),
-          Text('${lot.trapCount} trampas · ${lot.control?.exportThreshold ?? ''}',
+          Text(
+              '${lot.trapCount} trampas · ${lot.control?.exportThreshold ?? ''}',
               style: AppText.caption),
           const SizedBox(height: 8),
-          MtdIndicator(value: mtd, thresholdLabel: lot.control?.exportThreshold),
+          MtdIndicator(
+              value: mtd, thresholdLabel: lot.control?.exportThreshold),
           const SizedBox(height: 12),
           PrimaryButton(label: 'Ver detalle del lote', onPressed: onViewDetail),
         ],
@@ -325,6 +391,7 @@ class TrapMapSheet extends StatelessWidget {
     required this.lotName,
     required this.onViewTrap,
     this.onClose,
+    this.onRoute,
     this.actionLabel = 'Ver trampa',
     this.headline,
   });
@@ -332,6 +399,7 @@ class TrapMapSheet extends StatelessWidget {
   final String lotName;
   final VoidCallback onViewTrap;
   final VoidCallback? onClose;
+  final VoidCallback? onRoute;
   final String actionLabel;
 
   /// Texto pequeño arriba (ej. "Siguiente trampa del recorrido").
@@ -348,14 +416,16 @@ class TrapMapSheet extends StatelessWidget {
           if (headline != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
-              child: StatusBadge(headline!, tone: StatusTone.warning, icon: Icons.directions_walk),
+              child: StatusBadge(headline!,
+                  tone: StatusTone.warning, icon: Icons.directions_walk),
             ),
           Row(children: [
             Expanded(
-              child: Text('${trap.label} · ${trap.type}',
-                  style: AppText.h3),
+              child: Text('${trap.label} · ${trap.type}', style: AppText.h3),
             ),
-            if (onClose != null) IconButton(onPressed: onClose, icon: const Icon(Icons.close, size: 18)),
+            if (onClose != null)
+              IconButton(
+                  onPressed: onClose, icon: const Icon(Icons.close, size: 18)),
           ]),
           Text(
             '$lotName · Última lectura ${trap.lastReadingDate == null ? '-' : Fmt.date(trap.lastReadingDate!)}',
@@ -376,11 +446,20 @@ class TrapMapSheet extends StatelessWidget {
                 ),
               ),
               StatusBadge(trap.active ? 'Activa' : 'Inactiva',
-                  tone: trap.active ? StatusTone.success : StatusTone.neutral, icon: Icons.check),
+                  tone: trap.active ? StatusTone.success : StatusTone.neutral,
+                  icon: Icons.check),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
           PrimaryButton(label: actionLabel, onPressed: onViewTrap),
+          if (onRoute != null) ...[
+            const SizedBox(height: 12),
+            SecondaryButton(
+              label: 'Realizar recorrido',
+              icon: Icons.directions_walk,
+              onPressed: onRoute,
+            ),
+          ],
         ],
       ),
     );
