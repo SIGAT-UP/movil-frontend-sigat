@@ -124,6 +124,26 @@ class PlanningDoc {
     );
   }
 
+  static PlanningDoc _docDesdeApi(Map<String, dynamic> j) {
+    final nombre = j['documento'] as String;
+    final mime = j['documento_mime'] as String?;
+    final kind = switch (mime) {
+      'image/jpeg' || 'image/png' || 'image/webp' => DocKind.imagen,
+      'application/msword' ||
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document' =>
+        DocKind.word,
+      _ => DocKind.fromFileName(nombre),
+    };
+    return PlanningDoc(
+      id: j['arch_id_documento']?.toString() ?? '${j['plan_id']}-doc',
+      fileName: nombre,
+      sizeBytes: j['documento_bytes'] as int? ?? 0,
+      pages: j['documento_paginas'] as int?,
+      kind: kind,
+      mimeType: mime,
+    );
+  }
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'file_name': fileName,
@@ -386,12 +406,7 @@ class Planning {
       lotIds: ids,
       lotIdsInOrder: duplicates.isEmpty ? const [] : orderedIds,
       observations: j['plan_observaciones'] as String?,
-      doc: j['documento'] == null
-          ? null
-          : PlanningDoc(
-              id: '${j['plan_id']}-doc',
-              fileName: j['documento'] as String,
-              sizeBytes: 0),
+      doc: j['documento'] == null ? null : _docDesdeApi(j),
       status: PlanningStatus.values.firstWhere(
           (x) => x.name == j['plan_estado'],
           orElse: () => PlanningStatus.pendiente),

@@ -24,9 +24,9 @@ import 'repositories/profile_repository.dart';
 /// Todo es real: cada repositorio llama a `sigat-durazno-api` (URL por entorno en
 /// `lib/core/config/api_config.dart`). No hay datos simulados.
 ///
-/// * Funcionan contra el backend y la BD: inicio de sesión, avisos, perfil e inicio.
-/// * El resto llama a su ruta del contrato; mientras el backend responda 501, la pantalla
-///   dice «…todavía no está disponible en el servidor» (ver `api_repositories.dart`).
+/// * Todos los módulos llaman a su ruta del contrato del backend (`api_repositories.dart`).
+/// * Si el servidor responde 501 (versión anterior en el despliegue), la pantalla dice
+///   «…todavía no está disponible en el servidor» y nunca finge datos guardados.
 /// * Lo que se captura en campo se guarda en el TELÉFONO ([pending]) y se muestra como
 ///   «pendiente de enviar» hasta que el servidor confirme que lo recibió.
 class AppServices {

@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vigilancia_durazno/app/app.dart';
+import 'package:vigilancia_durazno/data/app_services.dart';
 import 'package:vigilancia_durazno/features/auth/logout.dart';
 import 'package:vigilancia_durazno/features/profile/profile_screen.dart';
 
 import 'support/backend_de_prueba.dart';
 
 /// Avisos y perfil contra el contrato del backend: la bandeja muestra lo que entrega el
-/// servidor y las preferencias no se dan por guardadas mientras el servidor no las reciba.
+/// servidor y las preferencias se leen y guardan en `/yo/preferencias-notificacion`.
 void main() {
   late BackendDePrueba backend;
   late String clave;
@@ -90,8 +91,7 @@ void main() {
     expect(backend.peticiones, contains('POST /yo/notificaciones/1/leida'));
   });
 
-  testWidgets(
-      'Si el servidor aún no guarda preferencias, el interruptor vuelve atrás y lo dice',
+  testWidgets('Las preferencias se leen y se guardan en el servidor',
       (tester) async {
     await entrarComoTecnico(tester);
     await tester.tap(find.text('Más'));
@@ -102,18 +102,23 @@ void main() {
 
     await tester.tap(find.byTooltip('Preferencias de notificaciones'));
     await tester.pumpAndSettle();
+    expect(backend.peticiones, contains('GET /yo/preferencias-notificacion'));
     expect(find.text('Recibir notificaciones'), findsOneWidget);
     await tester.tap(find.byType(Switch));
     await tester.pump(const Duration(seconds: 1));
     await tester.pumpAndSettle();
 
-    // PUT /yo/preferencias-notificacion responde 501: no se finge que se guardó.
     expect(backend.peticiones, contains('PUT /yo/preferencias-notificacion'));
-    expect(
-        find.text('El servidor todavía no guarda tus preferencias de avisos.'),
-        findsWidgets);
-    expect(find.text('Desactivadas'), findsNothing);
-    expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
+    final cuerpo = backend.cuerpos['PUT /yo/preferencias-notificacion']
+        as Map<String, dynamic>;
+    expect(cuerpo['activas'], isFalse);
+    expect(cuerpo['categorias'], isA<Map<String, dynamic>>());
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+    expect(find.text('Desactivadas'), findsWidgets);
+
+    // Al volver a abrir el perfil se conserva lo guardado en el servidor.
+    expect((await AppServices.profile.getProfile('7')).notifications.enabled,
+        isFalse);
   });
 
   testWidgets('El perfil ofrece agregar fotografía', (tester) async {

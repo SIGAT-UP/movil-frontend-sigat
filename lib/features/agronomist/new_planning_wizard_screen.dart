@@ -5,6 +5,7 @@ import '../../data/app_services.dart';
 import '../../data/document_service.dart';
 import '../../data/models/photo_file.dart';
 import '../../data/models/planning.dart';
+import '../../data/repositories/field_repositories.dart';
 import '../../shared/shared.dart';
 import 'agronomist_controller.dart';
 
@@ -45,6 +46,9 @@ class _NewPlanningWizardScreenState extends State<NewPlanningWizardScreen> {
   DateTime? _endDate;
   String? _dateError;
 
+  String? _originId;
+  String? _originError;
+
   // Paso 2
   final _lots = <PlanningLot>{};
   late final _originalLots = widget.from?.assignedLots ?? const <PlanningLot>[];
@@ -67,11 +71,16 @@ class _NewPlanningWizardScreenState extends State<NewPlanningWizardScreen> {
       AppServices.plannings.getRecipients(widget.target);
   late final Future<List<PlanningLot>> _assignableLots =
       AppServices.plannings.getAssignableLotChoices();
+  late final Future<List<Planning>> _originPlannings;
 
   @override
   void initState() {
     super.initState();
     final base = widget.from;
+    _originId = base?.originId;
+    _originPlannings = _esTecnico
+        ? AppServices.plannings.getCreated()
+        : Future.value(const <Planning>[]);
     if (base != null) {
       _recipient = Recipient(
           id: base.recipientId, name: base.recipientName, target: base.target);
@@ -144,6 +153,9 @@ class _NewPlanningWizardScreenState extends State<NewPlanningWizardScreen> {
               ? 'La fecha de finalización no puede ser anterior a la de inicio'
               : null);
     });
+    setState(() => _originError = _esTecnico && _originId == null
+        ? 'Selecciona la planificación aceptada de origen.'
+        : null);
     if (sinPersona) {
       AppMessenger.warning(
           _esTecnico ? 'Selecciona un técnico' : 'Selecciona un productor');
@@ -151,6 +163,10 @@ class _NewPlanningWizardScreenState extends State<NewPlanningWizardScreen> {
     }
     if (_activityCtrl.text.trim().isEmpty) {
       AppMessenger.warning('Escribe la actividad');
+      return false;
+    }
+    if (_esTecnico && _originId == null) {
+      AppMessenger.warning('Selecciona la planificación de origen');
       return false;
     }
     return !sinFecha && !fechasAlReves;
@@ -245,6 +261,7 @@ class _NewPlanningWizardScreenState extends State<NewPlanningWizardScreen> {
       lotNames: [for (final lote in lotes) lote.name],
       lotIdsInOrder: [for (final lote in lotes) lote.id],
       observations: _obsCtrl.text.trim().isEmpty ? null : _obsCtrl.text.trim(),
+      originId: _originId,
       doc: doc,
       createdAt: DateTime.now(),
       createdByName: AppServices.session.value?.displayName ?? '',
@@ -394,6 +411,66 @@ class _NewPlanningWizardScreenState extends State<NewPlanningWizardScreen> {
             ),
           ],
         ),
+        if (_esTecnico) ...[
+          const SizedBox(height: AppSpacing.lg),
+          const Text('Planificación aceptada de origen', style: AppText.label),
+          const SizedBox(height: AppSpacing.xs),
+          const Text(
+            'La actividad del técnico debe salir de una planeación que el productor ya aceptó.',
+            style: AppText.micro,
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          if (_originError != null) ...[
+            AlertBanner(title: _originError!),
+            const SizedBox(height: AppSpacing.sm),
+          ],
+          FutureBuilder<List<Planning>>(
+            future: _originPlannings,
+            builder: (context, snap) {
+              if (snap.hasError) {
+                return AlertBanner(
+                  title: 'No se pudieron cargar las planificaciones aceptadas',
+                  message: snap.error is DataException
+                      ? (snap.error as DataException).message
+                      : 'Intenta de nuevo más tarde.',
+                );
+              }
+              if (!snap.hasData) {
+                return const AppLoader(padding: EdgeInsets.all(AppSpacing.md));
+              }
+              final aceptadas = snap.data!
+                  .where((p) =>
+                      p.target == PlanningTarget.productor &&
+                      p.status == PlanningStatus.aceptada)
+                  .toList();
+              if (aceptadas.isEmpty) {
+                return const AlertBanner(
+                  title: 'No hay planificaciones aceptadas',
+                  message:
+                      'Primero crea una planeación para el productor y espera a que la acepte.',
+                );
+              }
+              return Column(
+                children: [
+                  for (final p in aceptadas)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                      child: SelectableTile(
+                        title: p.activity,
+                        subtitle:
+                            '${p.recipientName} · ${Fmt.date(p.startDate)}',
+                        selected: _originId == p.id,
+                        onTap: () => setState(() {
+                          _originId = p.id;
+                          _originError = null;
+                        }),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
       ],
     );
   }

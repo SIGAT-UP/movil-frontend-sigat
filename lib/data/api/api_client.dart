@@ -123,15 +123,109 @@ class ApiClient {
     return r is Map<String, dynamic> ? r : null;
   }
 
+  Future<Map<String, dynamic>?> putBytes(String path, List<int> bytes,
+      {String contentType = 'application/octet-stream'}) async {
+    final r = (await _send('PUT', path, bytes: bytes, contentType: contentType))
+        .datos;
+    return r is Map<String, dynamic> ? r : null;
+  }
+
+  Future<Map<String, dynamic>?> delete(String path) async {
+    final r = (await _send('DELETE', path)).datos;
+    return r is Map<String, dynamic> ? r : null;
+  }
+
   Future<Map<String, dynamic>?> patch(String path, {Object? body}) async {
     final r = (await _send('PATCH', path, body: body)).datos;
     return r is Map<String, dynamic> ? r : null;
+  }
+
+  /// Descarga un archivo binario. Si la API responde con una redirección corta a
+  /// una URL firmada (p. ej. `/archivos/{id}/contenido`), la sigue SIN enviar el
+  /// token Bearer al destino firmado.
+  Future<List<int>> getBytes(String path,
+          {bool auth = true, void Function()? requireSession}) =>
+      _getBytes(path, auth: auth, requireSession: requireSession);
+
+  Future<List<int>> _getBytes(String path,
+      {bool auth = true,
+      void Function()? requireSession,
+      bool reintento = false}) async {
+    final origen = uri(path);
+    final token = auth ? await store.accessToken : null;
+    requireSession?.call();
+    final headers = <String, String>{
+      'Accept': '*/*',
+      'X-App-Version': ApiConfig.appVersion,
+      if (token != null) 'Authorization': 'Bearer $token',
+    };
+    // Igual que en _send: nunca redirecciones automáticas con el token adjunto.
+    final request = http.Request('GET', origen)
+      ..followRedirects = false
+      ..headers.addAll(headers);
+
+    http.Response res;
+    try {
+      res = await http.Response.fromStream(
+          await _http.send(request).timeout(ApiConfig.timeout));
+    } on TimeoutException {
+      throw const ApiException(0, 'Sin respuesta del servidor',
+          'El servidor tardó demasiado en responder. Intente de nuevo.');
+    } catch (_) {
+      throw const ApiException(0, 'Sin conexión',
+          'No hay conexión con el servidor. Revise su conexión e intente de nuevo.');
+    }
+    requireSession?.call();
+    if (res.statusCode == 401 &&
+        token != null &&
+        !reintento &&
+        await _renovar(requireSession)) {
+      return _getBytes(path,
+          auth: auth, requireSession: requireSession, reintento: true);
+    }
+
+    if (res.statusCode >= 300 && res.statusCode < 400) {
+      final location = res.headers['location'];
+      if (location == null || location.isEmpty) {
+        throw const ApiException(502, 'No se pudo descargar el archivo',
+            'El servidor no indicó dónde está el archivo.');
+      }
+      final destino = origen.resolve(location);
+      final firmada = http.Request('GET', destino)..followRedirects = false;
+      final http.Response resFirmada;
+      try {
+        resFirmada = await http.Response.fromStream(
+            await _http.send(firmada).timeout(ApiConfig.timeout));
+      } on TimeoutException {
+        throw const ApiException(0, 'Sin respuesta del servidor',
+            'El servidor tardó demasiado en responder. Intente de nuevo.');
+      } catch (_) {
+        throw const ApiException(0, 'Sin conexión',
+            'No hay conexión con el servidor. Revise su conexión e intente de nuevo.');
+      }
+      if (resFirmada.statusCode >= 200 && resFirmada.statusCode < 300) {
+        return resFirmada.bodyBytes;
+      }
+      throw ApiException(
+        resFirmada.statusCode,
+        'No se pudo descargar el archivo',
+        _mensajePorEstado(resFirmada.statusCode),
+      );
+    }
+
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      return res.bodyBytes;
+    }
+    final data = _decode(res);
+    throw _error(res.statusCode, data is Map<String, dynamic> ? data : null);
   }
 
   Future<_Respuesta> _send(
     String method,
     String path, {
     Object? body,
+    List<int>? bytes,
+    String? contentType,
     Map<String, Object?>? query,
     bool auth = true,
     bool reintento = false,
@@ -143,6 +237,8 @@ class ApiClient {
       'Accept': 'application/json',
       'X-App-Version': ApiConfig.appVersion,
       if (body != null) 'Content-Type': 'application/json',
+      if (bytes != null)
+        'Content-Type': contentType ?? 'application/octet-stream',
       if (etag != null) 'If-None-Match': etag,
     };
     final token = auth ? await store.accessToken : null;
@@ -154,7 +250,11 @@ class ApiClient {
     final request = http.Request(method, uri(path, query))
       ..followRedirects = false
       ..headers.addAll(headers);
-    if (body != null) request.body = jsonEncode(body);
+    if (bytes != null) {
+      request.bodyBytes = bytes;
+    } else if (body != null) {
+      request.body = jsonEncode(body);
+    }
 
     final http.Response res;
     try {
@@ -181,6 +281,8 @@ class ApiClient {
         await _renovar(requireSession)) {
       return _send(method, path,
           body: body,
+          bytes: bytes,
+          contentType: contentType,
           query: query,
           auth: auth,
           reintento: true,
