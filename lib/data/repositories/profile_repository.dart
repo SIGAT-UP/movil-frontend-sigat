@@ -14,13 +14,14 @@ class BackendNotAvailable implements Exception {
 
 /// Contrato del perfil del usuario autenticado (foto y preferencias).
 ///
-/// Operaciones que deberá ofrecer el backend:
-///   GET    /me/profile                   -> getProfile
-///   PATCH  /me/notifications             -> updateNotifications
-///   POST   /me/photo        (multipart)  -> uploadProfilePhoto
-///   DELETE /me/photo                     -> removeProfilePhoto
-/// El servidor debe validar de nuevo contenido, tipo y tamaño de la imagen,
-/// y autorizar por el token: nunca por un id enviado desde la app.
+/// Rutas del backend (`contracts/openapi.json`):
+///   GET    /yo/perfil + GET /yo/preferencias-notificacion -> getProfile
+///   PUT    /yo/preferencias-notificacion                  -> updateNotifications
+///   POST   /archivos + PUT /archivos/{id}/contenido +
+///          PUT /yo/perfil/foto                             -> uploadProfilePhoto
+///   DELETE /yo/perfil/foto                                 -> removeProfilePhoto
+/// El servidor valida de nuevo contenido, tipo y tamaño de la imagen y
+/// autoriza por el token: nunca por un id enviado desde la app.
 abstract class ProfileRepository {
   Future<UserProfile> getProfile(String userId);
 
@@ -32,7 +33,6 @@ abstract class ProfileRepository {
   Future<UserProfile> removeProfilePhoto(String userId);
 
   /// Envía la foto al servidor y devuelve su referencia permanente.
-  /// Mientras no exista backend lanza [BackendNotAvailable].
   Future<String> uploadProfilePhoto(String userId, PhotoFile photo);
 
   /// Guarda la preferencia de notificaciones del usuario.

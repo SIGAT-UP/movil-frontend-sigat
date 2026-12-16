@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vigilancia_durazno/data/app_services.dart';
@@ -23,8 +25,8 @@ const _rechazada = <String, dynamic>{
 
 /// Planificaciones: lo que hace el CLIENTE (rutas, cuerpos, validaciones antes de enviar).
 /// Las reglas de negocio (solo el destinatario responde, una sola respuesta, aviso al
-/// destinatario) las aplica el backend en `/planificaciones…`, que hoy responde 501: la app
-/// lo dice y no finge que se guardó.
+/// destinatario) las aplica el backend en `/planificaciones…`; el doble responde 501 en
+/// las rutas que la prueba no configura para comprobar que la app lo dice sin fingir.
 void main() {
   late BackendDePrueba backend;
 
@@ -189,10 +191,14 @@ void main() {
     ];
     await tester.binding.setSurfaceSize(const Size(800, 1000));
     addTearDown(() => tester.binding.setSurfaceSize(null));
+    final conOrigen = Planning.fromApi({
+      ..._rechazada,
+      'plan_id_origen': '0190f0d0-0000-7000-8000-000000000007',
+    });
     await tester.pumpWidget(MaterialApp(
       home: NewPlanningWizardScreen(
         target: PlanningTarget.tecnico,
-        from: Planning.fromApi(_rechazada),
+        from: conOrigen,
       ),
     ));
     await tester.pumpAndSettle();
@@ -215,6 +221,7 @@ void main() {
         backend.cuerpos['POST /planificaciones'] as Map<String, dynamic>;
     expect(cuerpo['lote_ids'], [10, 12]);
     expect(cuerpo['usua_id_destinatario'], 5);
+    expect(cuerpo['plan_id_origen'], '0190f0d0-0000-7000-8000-000000000007');
     expect(backend.peticiones.where((p) => p == 'POST /planificaciones'),
         hasLength(1));
   });
@@ -265,12 +272,62 @@ void main() {
         isNot(contains('GET /planificaciones/lotes-asignables')));
   });
 
-  test('crear con documento: la subida aún no existe, no se envía nada',
+  test('crear con documento: lo sube por /archivos y lo enlaza a la planeación',
+      () async {
+    final bytes = Uint8List.fromList('%PDF-1.4\ninstrucciones'.codeUnits);
+    final doc = PlanningDoc(
+      id: 'd',
+      fileName: 'instrucciones.pdf',
+      sizeBytes: bytes.length,
+      kind: DocKind.pdf,
+      mimeType: 'application/pdf',
+      bytes: bytes,
+    );
+    backend.respuestasExtra['POST /planificaciones'] = {
+      'plan_id': '0190f0d0-0000-7000-8000-000000000099',
+      'tipo': 'productor',
+      'rol_destinatario': 'PRODUCTOR',
+      'usua_id_destinatario': 5,
+      'destinatario': 'Destinatario',
+      'plan_actividad': 'Muestreo',
+      'plan_fecha_inicio': '2026-11-03',
+      'plan_fecha_fin': null,
+      'plan_hora_desde': null,
+      'plan_hora_hasta': null,
+      'plan_observaciones': null,
+      'plan_estado': 'pendiente',
+      'plan_creada_en': '2026-10-29T00:00:00Z',
+      'lotes': <String>[],
+      'lote_ids': <int>[],
+      'resultados_lote': <Object>[],
+    };
+
+    final creada = await AppServices.plannings.create(nueva(doc: doc));
+    expect(creada.activity, 'Muestreo');
+    expect(backend.peticiones, contains('POST /archivos'));
+    final archivo = backend.cuerpos['POST /archivos'] as Map<String, dynamic>;
+    final archId = archivo['arch_id'] as String;
+    expect(archivo['arch_clase'], 'documento_instruccion');
+    expect(archivo['arch_nombre_original'], 'instrucciones.pdf');
+    expect(archivo['arch_mime'], 'application/pdf');
+    expect(archivo['arch_tamano_bytes'], bytes.length);
+    expect(backend.peticiones, contains('PUT /archivos/$archId/contenido'));
+    expect(backend.cuerposBinarios['PUT /archivos/$archId/contenido'], bytes);
+    final cuerpo =
+        backend.cuerpos['POST /planificaciones'] as Map<String, dynamic>;
+    expect(cuerpo['arch_id_documento'], archId);
+  });
+
+  test('crear con documento sin contenido local no llama al servidor',
       () async {
     const doc =
         PlanningDoc(id: 'd', fileName: 'instrucciones.pdf', sizeBytes: 10);
-    await expectLater(AppServices.plannings.create(nueva(doc: doc)),
-        throwsA(isA<NotAvailableYet>()));
+    await expectLater(
+      AppServices.plannings.create(nueva(doc: doc)),
+      throwsA(isA<DataException>()
+          .having((e) => e.message, 'mensaje', contains('no tiene contenido'))),
+    );
+    expect(backend.peticiones, isNot(contains('POST /archivos')));
     expect(backend.peticiones, isNot(contains('POST /planificaciones')));
   });
 

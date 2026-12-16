@@ -1,3 +1,7 @@
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+
 import '../../core/utils/canonical_json.dart';
 import '../api/api_client.dart';
 import '../api/secure_store.dart';
@@ -32,20 +36,23 @@ import 'planning_repository.dart';
 import 'producer_repository.dart';
 import 'profile_repository.dart';
 
-/// Estado del backend (Sprint 3 - Noviembre 2026):
+/// Estado del backend (cierre - Diciembre 2026):
 ///
 /// | Módulo | Rutas | Estado |
 /// |---|---|---|
 /// | Avisos | `GET /yo/notificaciones`, `/conteo`, `POST …/leida(s)` | FUNCIONA |
-/// | Perfil | `GET /yo/perfil` | FUNCIONA (foto: pendiente `/archivos`) |
+/// | Perfil | `GET/PUT /yo/perfil`, preferencias, foto vía `/archivos` | FUNCIONA |
 /// | Inicio | `GET /yo/inicio` | FUNCIONA |
-/// | Lotes y trampas | `GET /lotes`, `GET /lotes/{id}`, `GET /trampas` | FUNCIONA |
+/// | Lotes y trampas | `GET /lotes`, `GET /lotes/{id}`, `GET /trampas`, opciones y altas | FUNCIONA |
 /// | Paquete de campo | `GET /predios/{id}/paquete-campo`, `.../contenido` (ETag 304) | FUNCIONA |
 /// | Historial de visitas | `GET /visitas`, `GET /visitas/{id}` | FUNCIONA |
 /// | Resumen fitosanitario | `GET /lotes/{id}/resumen` (MTD, umbral, etapa) | FUNCIONA |
 /// | Sincronización | `POST /sincronizacion/lotes`, `GET /operaciones` | FUNCIONA |
-/// | Productor | `/productor/cultivo`, `/actividad` | Pendiente Sprint 4 |
-/// | Planificación | `/planificaciones…` | Pendiente Sprint 4 |
+/// | Productor | `/productor/cultivo`, `/actividad` | FUNCIONA |
+/// | Planificación | `/planificaciones…`, archivos y documento | FUNCIONA |
+///
+/// Si el servidor responde 501 (imagen anterior a la PR de cierre), la pantalla
+/// lo dice tal cual y nunca finge datos guardados.
 
 /// Dueño para CONSULTAR la cola local. Para guardar se usa [RecordOwner.requerido].
 String get _yo => RecordOwner.paraLectura();
@@ -1059,6 +1066,13 @@ class ApiProfileRepository implements ProfileRepository {
         final url = r['foto_url'] as String?;
         // Solo la foto local del usuario de la sesión (nunca la de otra cuenta).
         final local = _fotoLocal[RecordOwner.paraLectura(userId)];
+        NotificationPreferences prefs;
+        try {
+          prefs = await _preferencias();
+        } on ApiException catch (e) {
+          if (!e.isNotImplemented && e.status != 404) rethrow;
+          prefs = const NotificationPreferences();
+        }
         return UserProfile(
           userId: r['usua_id']?.toString() ?? userId,
           photoRemoteRef: url,
@@ -1066,10 +1080,26 @@ class ApiProfileRepository implements ProfileRepository {
               (url == null ? null : UploadStatus.uploaded),
           photoBytes: local?.photoBytes,
           photoLocalPath: local?.photoLocalPath,
-          // Sin preferencias guardadas el servidor envía todos los avisos (así funciona hoy).
-          notifications: const NotificationPreferences(),
+          notifications: prefs,
         );
       });
+
+  Future<NotificationPreferences> _preferencias() async {
+    final r = await _api.get('/yo/preferencias-notificacion');
+    return _prefsDeApi(r ?? const {});
+  }
+
+  NotificationPreferences _prefsDeApi(Map<String, dynamic> j) {
+    final categorias = j['categorias'] as Map?;
+    return NotificationPreferences(
+      enabled: j['activas'] as bool? ?? true,
+      categories: {
+        for (final c in NotificationCategory.values)
+          if (categorias != null && categorias[_codigo(c)] is bool)
+            c: categorias[_codigo(c)] as bool,
+      },
+    );
+  }
 
   @override
   Future<UserProfile> saveProfilePhotoLocally(
@@ -1086,36 +1116,68 @@ class ApiProfileRepository implements ProfileRepository {
   @override
   Future<UserProfile> removeProfilePhoto(String userId) async {
     final yo = RecordOwner.exigirMismoUsuario(userId);
+    try {
+      await _api.delete('/yo/perfil/foto');
+    } on ApiException catch (e) {
+      if (!e.isNotImplemented && e.status != 404) {
+        throw DataException(e.detail, status: e.status);
+      }
+    }
     _fotoLocal.remove(yo);
     return UserProfile(userId: yo);
   }
 
-  /// FALTA EN EL BACKEND: `POST /archivos` (URL firmada) y `PUT /yo/perfil/foto` (501).
   @override
   Future<String> uploadProfilePhoto(String userId, PhotoFile photo) async {
-    throw const BackendNotAvailable(
-      'La foto quedó guardada en este teléfono. El servidor todavía no recibe fotos de perfil.',
-    );
+    final bytes = photo.bytes;
+    final mime = PhotoRules.sniffMimeType(bytes) ?? photo.mimeType;
+    final hash = sha256.convert(bytes).toString();
+    final archId = CanonicalJson.generarUuidV4();
+    try {
+      await _api.post('/archivos', body: {
+        'arch_id': archId,
+        'arch_clase': 'foto_perfil',
+        'arch_nombre_original': photo.originalName ?? 'foto_perfil.jpg',
+        'arch_mime': mime,
+        'arch_tamano_bytes': bytes.length,
+        'arch_hash_sha256': hash,
+        'arch_t_captura': DateTime.now().toUtc().toIso8601String(),
+      });
+      final subido = await _api.putBytes('/archivos/$archId/contenido', bytes,
+          contentType: mime);
+      if (subido?['arch_estado'] != 'almacenado') {
+        throw DataException(subido?['arch_motivo_rechazo'] as String? ??
+            'El servidor rechazó la fotografía.');
+      }
+      final r = await _api.put('/yo/perfil/foto', body: {'arch_id': archId});
+      return (r?['foto_url'] as String?) ?? archId;
+    } on ApiException catch (e) {
+      if (e.isNotImplemented) {
+        throw const BackendNotAvailable(
+            'La foto quedó guardada en este teléfono. El servidor todavía no recibe fotos de perfil.');
+      }
+      throw DataException(e.detail, status: e.status);
+    }
   }
 
-  /// FALTA EN EL BACKEND: `PUT /yo/preferencias-notificacion` (501).
   @override
   Future<NotificationPreferences> updateNotifications(
       String userId, NotificationPreferences prefs) async {
     try {
-      await _api.put('/yo/preferencias-notificacion', body: {
+      final r = await _api.put('/yo/preferencias-notificacion', body: {
+        'activas': prefs.enabled,
         'categorias': {
           for (final c in NotificationCategory.values)
             _codigo(c): prefs.categories[c] ?? prefs.enabled
         },
       });
-      return prefs;
+      return r == null ? prefs : _prefsDeApi(r);
     } on ApiException catch (e) {
       if (e.isNotImplemented) {
         throw const BackendNotAvailable(
             'El servidor todavía no guarda tus preferencias de avisos.');
       }
-      throw BackendNotAvailable(e.detail);
+      throw DataException(e.detail, status: e.status);
     }
   }
 
@@ -1308,14 +1370,38 @@ class ApiPlanningRepository implements PlanningRepository {
     return ids.toList();
   }
 
+  Future<String?> _subirDocumento(PlanningDoc? doc) async {
+    if (doc == null) return null;
+    final bytes = doc.bytes;
+    if (bytes == null) {
+      if (_uuid.hasMatch(doc.id)) return doc.id;
+      throw const DataException(
+          'El documento adjunto no tiene contenido para subir. Adjúntalo de nuevo.');
+    }
+    final mime = doc.mimeType ?? doc.kind.defaultMime;
+    final archId = CanonicalJson.generarUuidV4();
+    await _api.post('/archivos', body: {
+      'arch_id': archId,
+      'arch_clase': 'documento_instruccion',
+      'arch_nombre_original': doc.fileName,
+      'arch_mime': mime,
+      'arch_tamano_bytes': bytes.length,
+      'arch_hash_sha256': sha256.convert(bytes).toString(),
+      'arch_t_captura': DateTime.now().toUtc().toIso8601String(),
+    });
+    final subido = await _api.putBytes('/archivos/$archId/contenido', bytes,
+        contentType: mime);
+    if (subido?['arch_estado'] != 'almacenado') {
+      throw DataException(subido?['arch_motivo_rechazo'] as String? ??
+          'El servidor rechazó el documento.');
+    }
+    return archId;
+  }
+
   @override
   Future<Planning> create(Planning planning) =>
       _llamar('Crear la planificación', () async {
-        if (planning.doc != null) {
-          // FALTA EN EL BACKEND: POST /archivos (URL firmada) para subir el documento.
-          throw const NotAvailableYet(
-              'La subida del documento de instrucciones todavía no está disponible.');
-        }
+        final archId = await _subirDocumento(planning.doc);
         String? hhmm(String? v) => v == null ? null : '$v:00';
         final r = await _api.post('/planificaciones', body: {
           'usua_id_destinatario': int.parse(planning.recipientId),
@@ -1328,9 +1414,18 @@ class ApiPlanningRepository implements PlanningRepository {
           'plan_hora_hasta': hhmm(planning.scheduleTo),
           'plan_observaciones': planning.observations,
           'plan_id_origen': planning.originId,
+          if (archId != null) 'arch_id_documento': archId,
           'lote_ids': _idsParaCrear(planning),
         });
         return Planning.fromApi(r ?? const {});
+      });
+
+  @override
+  Future<Uint8List> downloadDocument(String archId) =>
+      _llamar('Descargar el documento', () async {
+        final bytes = await _api
+            .getBytes('/archivos/${Uri.encodeComponent(archId)}/contenido');
+        return Uint8List.fromList(bytes);
       });
 
   @override

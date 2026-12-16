@@ -4,18 +4,18 @@ import 'package:flutter/material.dart';
 import 'package:printing/printing.dart';
 
 import '../../core/widgets/widgets.dart';
+import '../../data/app_services.dart';
 import '../../data/models/planning.dart';
 import '../../data/pdf_service.dart';
 import '../../shared/shared.dart';
 
 /// Visor del documento de instrucciones. Muestra lo que REALMENTE hay:
 ///
-///  * PDF elegido en el dispositivo → sus páginas reales, dibujadas con
-///    `Printing.raster`.
-///  * Imagen elegida en el dispositivo → la imagen, con zoom.
-///  * Word → la app no puede dibujarlo; lo dice y no ofrece descarga.
-///  * Sin archivo en el dispositivo (el servidor aún no entrega el archivo) →
-///    una REPRESENTACIÓN con los datos de la planificación, rotulada como tal.
+///  * PDF o imagen elegidos en el dispositivo → el archivo real.
+///  * Documento adjunto en el servidor → se descarga con `/archivos/{id}/contenido`.
+///  * Word → la app no puede dibujarlo; lo dice.
+///  * Planificación antigua sin archivo adjunto → una REPRESENTACIÓN con sus
+///    datos, rotulada como tal.
 class DocumentViewerScreen extends StatefulWidget {
   const DocumentViewerScreen({super.key, required this.planning});
   final Planning planning;
@@ -24,9 +24,14 @@ class DocumentViewerScreen extends StatefulWidget {
   State<DocumentViewerScreen> createState() => _DocumentViewerScreenState();
 }
 
-enum _Modo { pdfReal, imagen, word, representacion }
+enum _Modo { pdfReal, imagen, word, cargando, error, representacion }
 
 class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
+  static final _uuid = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
+    r'[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
   int _page = 1;
   double _zoom = 1;
   bool _downloading = false;
@@ -36,21 +41,39 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
   bool _rendering = false;
   bool _renderFailed = false;
 
+  /// Bytes descargados del servidor cuando el archivo no vino en la planificación.
+  Uint8List? _remoteBytes;
+  bool _loadingRemote = false;
+  bool _remoteError = false;
+
   PlanningDoc? get _doc => widget.planning.doc;
+
+  bool get _tieneArchivoRemoto {
+    final d = _doc;
+    return d != null && !d.hasLocalFile && _uuid.hasMatch(d.id);
+  }
+
+  Uint8List? get _bytesEfectivos => _doc?.bytes ?? _remoteBytes;
 
   _Modo get _modo {
     final d = _doc;
-    if (d == null || !d.hasLocalFile) return _Modo.representacion;
-    return switch (d.kind) {
-      DocKind.pdf => _Modo.pdfReal,
-      DocKind.imagen => _Modo.imagen,
-      DocKind.word => _Modo.word,
-    };
+    if (d == null) return _Modo.representacion;
+    if (d.kind == DocKind.word) {
+      return d.hasLocalFile || _tieneArchivoRemoto
+          ? _Modo.word
+          : _Modo.representacion;
+    }
+    if (_bytesEfectivos == null && _tieneArchivoRemoto) {
+      if (_remoteError) return _Modo.error;
+      return _Modo.cargando;
+    }
+    if (_bytesEfectivos == null) return _Modo.representacion;
+    return d.kind == DocKind.pdf ? _Modo.pdfReal : _Modo.imagen;
   }
 
   int get _pages => switch (_modo) {
         _Modo.pdfReal => _paginas.isEmpty ? 1 : _paginas.length,
-        _Modo.imagen || _Modo.word => 1,
+        _Modo.imagen || _Modo.word || _Modo.cargando || _Modo.error => 1,
         _Modo.representacion => _doc?.pages ?? 1,
       };
 
@@ -60,10 +83,43 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
   @override
   void initState() {
     super.initState();
-    if (_modo == _Modo.pdfReal) _renderPdf(_doc!.bytes!);
+    final d = _doc;
+    if (d == null) return;
+    if (d.hasLocalFile) {
+      if (d.kind == DocKind.pdf) _renderPdf(d.bytes!);
+      return;
+    }
+    if (_tieneArchivoRemoto && d.kind != DocKind.word) _loadRemote();
+  }
+
+  Future<void> _loadRemote() async {
+    final d = _doc;
+    if (d == null) return;
+    setState(() {
+      _loadingRemote = true;
+      _remoteError = false;
+    });
+    try {
+      final bytes = await AppServices.plannings.downloadDocument(d.id);
+      if (!mounted) return;
+      setState(() {
+        _remoteBytes = bytes;
+        _loadingRemote = false;
+      });
+      if (d.kind == DocKind.pdf) await _renderPdf(bytes);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _loadingRemote = false;
+          _remoteError = true;
+        });
+      }
+    }
   }
 
   Future<void> _renderPdf(Uint8List bytes) async {
+    _paginas.clear();
+    _renderFailed = false;
     setState(() => _rendering = true);
     try {
       await for (final pagina in Printing.raster(bytes, dpi: 110)) {
@@ -97,7 +153,9 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
   Widget build(BuildContext context) {
     final doc = _doc;
     final multipagina = _pages > 1;
-    final conZoom = _modo != _Modo.word;
+    final conZoom = _modo == _Modo.pdfReal ||
+        _modo == _Modo.imagen ||
+        _modo == _Modo.representacion;
     return Scaffold(
       backgroundColor: AppColors.surface,
       appBar: SimpleAppBar(
@@ -246,14 +304,54 @@ class _DocumentViewerScreenState extends State<DocumentViewerScreen> {
         ));
 
       case _Modo.imagen:
-        return pagina(Image.memory(_doc!.bytes!, fit: BoxFit.contain));
+        return pagina(Image.memory(_bytesEfectivos!, fit: BoxFit.contain));
+
+      case _Modo.cargando:
+        return Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(color: Colors.white),
+              const SizedBox(height: AppSpacing.md),
+              const Text('Descargando documento…', style: AppText.onDarkMuted),
+            ],
+          ),
+        );
+
+      case _Modo.error:
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(AppSpacing.xl),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.cloud_off_outlined,
+                    size: 48, color: Colors.white70),
+                const SizedBox(height: AppSpacing.md),
+                const Text('No se pudo descargar el documento',
+                    style: AppText.onDarkTitle, textAlign: TextAlign.center),
+                const SizedBox(height: AppSpacing.xs),
+                const Text(
+                  'Revisa tu conexión e inténtalo de nuevo.',
+                  style: AppText.onDarkMuted,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: AppSpacing.md),
+                TextButton(
+                  onPressed: _loadingRemote ? null : _loadRemote,
+                  child: const Text('Reintentar',
+                      style: TextStyle(color: Colors.white)),
+                ),
+              ],
+            ),
+          ),
+        );
 
       case _Modo.word:
         return _avisoOscuro(
           Icons.description_outlined,
           'Vista previa no disponible',
-          'La app no puede mostrar documentos de Word. Cuando el servidor guarde el '
-              'archivo, se podrá abrir con la aplicación de documentos del teléfono.',
+          'La app no puede mostrar documentos de Word.',
         );
 
       case _Modo.representacion:
@@ -344,8 +442,7 @@ class _DocumentPage extends StatelessWidget {
             Text('Página $page de $pages', style: AppText.secondary),
             const SizedBox(height: AppSpacing.sm),
             const Text(
-              'El contenido completo del documento estará disponible cuando el '
-              'servidor entregue el archivo cargado por el agrónomo.',
+              'Esta planificación no tiene un archivo adjunto descargable.',
               style: AppText.bodySm,
             ),
           ],

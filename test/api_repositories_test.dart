@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vigilancia_durazno/app/routes.dart';
@@ -6,11 +8,11 @@ import 'package:vigilancia_durazno/core/utils/canonical_json.dart';
 import 'package:vigilancia_durazno/data/app_services.dart';
 import 'package:vigilancia_durazno/data/local/pending_store.dart';
 import 'package:vigilancia_durazno/data/models/producer.dart';
+import 'package:vigilancia_durazno/data/models/photo_file.dart';
 import 'package:vigilancia_durazno/data/models/reading.dart';
 import 'package:vigilancia_durazno/data/models/user_profile.dart';
 import 'package:vigilancia_durazno/data/models/visit.dart';
 import 'package:vigilancia_durazno/data/repositories/field_repositories.dart';
-import 'package:vigilancia_durazno/data/repositories/profile_repository.dart';
 
 import 'support/backend_de_prueba.dart';
 
@@ -91,10 +93,13 @@ void main() {
       expect(r.lastSync, isNull);
     });
 
-    test('el perfil sale de GET /yo/perfil', () async {
+    test('el perfil sale de GET /yo/perfil y de las preferencias guardadas',
+        () async {
       final p = await AppServices.profile.getProfile(yo);
       expect(p.userId, '5');
       expect(backend.peticiones, contains('GET /yo/perfil'));
+      expect(backend.peticiones, contains('GET /yo/preferencias-notificacion'));
+      expect(p.notifications.enabled, isTrue);
     });
   });
 
@@ -116,14 +121,99 @@ void main() {
           throwsA(isA<OfflineException>()));
     });
 
-    test(
-        'foto de perfil y preferencias: el servidor aún no las recibe y se dice',
+    test('preferencias: se guardan en el servidor y vuelven como las guardó',
         () async {
-      await expectLater(
-        AppServices.profile.updateNotifications(
-            yo, const NotificationPreferences(enabled: false)),
-        throwsA(isA<BackendNotAvailable>()),
+      final guardadas = await AppServices.profile.updateNotifications(
+          yo, const NotificationPreferences(enabled: false));
+      expect(guardadas.enabled, isFalse);
+      final cuerpo =
+          backend.cuerpos['PUT /yo/preferencias-notificacion'] as Map;
+      expect(cuerpo['activas'], isFalse);
+      expect((cuerpo['categorias'] as Map).values, everyElement(isFalse));
+      expect((await AppServices.profile.getProfile(yo)).notifications.enabled,
+          isFalse);
+    });
+
+    test('foto de perfil: se sube con /archivos y se enlaza en /yo/perfil/foto',
+        () async {
+      final bytes = Uint8List.fromList([
+        0xFF,
+        0xD8,
+        0xFF,
+        0xE0,
+        0x00,
+        0x10,
+        0x4A,
+        0x46,
+        0x49,
+        0x46,
+        0x00,
+        0x01,
+        0x01,
+        0x00,
+        0x00,
+        0x01,
+      ]);
+      final foto = PhotoFile(
+        path: 'foto.jpg',
+        bytes: bytes,
+        mimeType: 'image/jpeg',
+        sizeBytes: bytes.length,
+        pickedAt: DateTime(2026, 12, 16),
+        originalName: 'foto.jpg',
       );
+      final ref = await AppServices.profile.uploadProfilePhoto(yo, foto);
+      expect(ref, contains('/archivos/'));
+      expect(backend.peticiones, contains('POST /archivos'));
+      final cuerpoArchivo = backend.cuerpos['POST /archivos'] as Map;
+      final archId = cuerpoArchivo['arch_id'] as String;
+      expect(cuerpoArchivo['arch_clase'], 'foto_perfil');
+      expect(backend.peticiones, contains('PUT /archivos/$archId/contenido'));
+      expect(backend.cuerposBinarios['PUT /archivos/$archId/contenido'], bytes);
+      expect(backend.cuerpos['PUT /yo/perfil/foto'], {'arch_id': archId});
+      expect(
+          (await AppServices.profile.getProfile(yo)).photoRemoteRef, isNotNull);
+
+      await AppServices.profile.removeProfilePhoto(yo);
+      expect(backend.peticiones, contains('DELETE /yo/perfil/foto'));
+      expect((await AppServices.profile.getProfile(yo)).photoRemoteRef, isNull);
+    });
+
+    test('descarga de archivo: sigue la URL firmada sin reenviar el token',
+        () async {
+      final bytes = Uint8List.fromList([
+        0xFF,
+        0xD8,
+        0xFF,
+        0xE0,
+        0x00,
+        0x10,
+        0x4A,
+        0x46,
+        0x49,
+        0x46,
+        0x00,
+        0x01,
+        0x01,
+        0x00,
+        0x00,
+        0x01,
+      ]);
+      await AppServices.profile.uploadProfilePhoto(
+          yo,
+          PhotoFile(
+            path: 'foto.jpg',
+            bytes: bytes,
+            mimeType: 'image/jpeg',
+            sizeBytes: bytes.length,
+            pickedAt: DateTime(2026, 12, 16),
+          ));
+      final archId =
+          (backend.cuerpos['POST /archivos'] as Map)['arch_id'] as String;
+      final descargado = await AppServices.plannings.downloadDocument(archId);
+      expect(descargado, bytes);
+      expect(backend.peticiones, contains('GET /archivos/$archId/contenido'));
+      expect(backend.descargasFirmadasSinToken, contains(true));
     });
   });
 

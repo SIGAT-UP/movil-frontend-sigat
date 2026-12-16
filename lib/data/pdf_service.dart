@@ -1,7 +1,10 @@
+import 'dart:typed_data';
+
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
+import 'app_services.dart';
 import 'models/lot_summary.dart';
 import 'models/planning.dart';
 
@@ -102,8 +105,8 @@ class PdfService {
   }
 
   /// Documento de instrucciones de una planificación.
-  /// Es un documento GENERADO por la app con los datos de la planificación, no el
-  /// archivo original (el servidor todavía no entrega los documentos: falta `/archivos`).
+  /// Es un documento GENERADO por la app con los datos de la planificación; se usa
+  /// únicamente cuando la planificación no tiene un archivo adjunto descargable.
   Future<void> exportInstructions(Planning p) async {
     final doc = pw.Document();
     doc.addPage(
@@ -148,14 +151,22 @@ class PdfService {
   /// Un Word no: la app no puede convertirlo ni mostrarlo.
   bool canDownloadInstructions(Planning p) => p.doc?.kind != DocKind.word;
 
+  static final _uuid = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
+    r'[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+  );
+
   /// Descarga o comparte el documento de instrucciones:
-  ///  * PDF elegido en el dispositivo → el archivo ORIGINAL, sin tocarlo.
-  ///  * Imagen elegida en el dispositivo → un PDF con esa imagen.
-  ///  * Sin archivo en el dispositivo (archivo del servidor sin descargar) →
-  ///    un PDF generado con los datos de la planificación.
+  ///  * PDF o imagen elegidos en el dispositivo → el archivo ORIGINAL.
+  ///  * Documento adjunto en el servidor → se descarga con `/archivos/{id}/contenido`.
+  ///  * Imagen → un PDF con esa imagen.
+  ///  * Planificación antigua sin archivo → un PDF generado con sus datos.
   Future<void> downloadInstructions(Planning p) async {
     final d = p.doc;
-    final bytes = d?.bytes;
+    Uint8List? bytes = d?.bytes;
+    if (bytes == null && d != null && _uuid.hasMatch(d.id)) {
+      bytes = await AppServices.plannings.downloadDocument(d.id);
+    }
     if (d != null && bytes != null) {
       if (d.kind == DocKind.pdf) {
         await Printing.sharePdf(bytes: bytes, filename: d.fileName);
