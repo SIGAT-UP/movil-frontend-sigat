@@ -14,9 +14,10 @@ import 'package:vigilancia_durazno/data/local/pending_store.dart';
 /// DOBLE DE PRUEBA del backend `sigat-durazno-api` (solo en `test/`, nunca en la app).
 ///
 /// Responde con las MISMAS formas que el contrato real (`contracts/openapi.json`) en las
-/// rutas que el backend ya implementa (login, sesión, inicio, perfil, avisos) y con
-/// **501 NO_IMPLEMENTADO** en las demás, igual que el servidor hoy. Así las pruebas recorren
-/// el cliente HTTP, los repositorios y las pantallas reales sin red.
+/// rutas implementadas (login, sesión, inicio, perfil, avisos, preferencias, archivos y
+/// foto de perfil) y con **501 NO_IMPLEMENTADO** en las demás para probar los caminos de
+/// error mientras no se necesite otra ruta. Así las pruebas recorren el cliente HTTP, los
+/// repositorios y las pantallas reales sin red.
 ///
 /// No hay credenciales fijas: cada prueba crea sus cuentas con [crearCuenta], que devuelve
 /// una contraseña aleatoria.
@@ -32,6 +33,9 @@ class BackendDePrueba {
 
   /// Cuerpos JSON recibidos, por la misma clave.
   final cuerpos = <String, Object?>{};
+
+  /// Cuerpos binarios recibidos (p. ej. `PUT /archivos/{id}/contenido`), por la clave.
+  final cuerposBinarios = <String, List<int>>{};
 
   /// true = toda petición falla como si no hubiera red.
   bool sinRed = false;
@@ -71,6 +75,16 @@ class BackendDePrueba {
   final _avisos = <Map<String, dynamic>>[];
   var _sigToken = 0;
   final _tokens = <String, _Cuenta>{};
+  final _preferencias = <int, Map<String, dynamic>>{};
+  final _fotoArchivo = <int, String?>{};
+  final _archivos = <String, Map<String, dynamic>>{};
+  final _contenidosArchivo = <String, List<int>>{};
+
+  /// Contenido recibido para un archivo (para verificar que llegó intacto).
+  List<int>? contenidoDeArchivo(String archId) => _contenidosArchivo[archId];
+
+  /// Cada descarga a la URL firmada: true si NO llevó el token Bearer.
+  final descargasFirmadasSinToken = <bool>[];
 
   static String claveAleatoria() {
     const letras = 'abcdefghjkmnpqrstuvwxyzACDEFGHJKLMNPQRSTUVWXYZ2345679';
@@ -128,11 +142,28 @@ class BackendDePrueba {
 
   Future<http.Response> _responder(http.Request req) async {
     if (sinRed) throw http.ClientException('Sin red (prueba)');
+    if (req.url.host == 'firmas.prueba') {
+      descargasFirmadasSinToken.add(!req.headers.containsKey('authorization'));
+      final m = RegExp(r'^/archivo/([0-9a-fA-F-]+)$').firstMatch(req.url.path);
+      final bytes = m == null ? null : _contenidosArchivo[m[1]];
+      if (bytes == null) {
+        return _problema(404, 'ARCHIVO_NO_ENCONTRADO', 'El archivo no existe.');
+      }
+      return http.Response.bytes(bytes, 200,
+          headers: {'content-type': 'application/octet-stream'});
+    }
     final ruta = req.url.path.replaceFirst('/api/v1', '');
     final clave =
         '${req.method} $ruta${req.url.hasQuery ? '?${req.url.query}' : ''}';
     peticiones.add(clave);
-    if (req.body.isNotEmpty) cuerpos[clave] = jsonDecode(req.body);
+    final tipoContenido = req.headers['content-type'] ?? '';
+    if (req.bodyBytes.isNotEmpty) {
+      if (tipoContenido.startsWith('application/json')) {
+        cuerpos[clave] = jsonDecode(utf8.decode(req.bodyBytes));
+      } else {
+        cuerposBinarios[clave] = List<int>.from(req.bodyBytes);
+      }
+    }
 
     if (req.method == 'POST' && ruta == '/auth/login') return _login(req);
     if (req.method == 'POST' && ruta == '/auth/recuperacion') {
@@ -176,18 +207,52 @@ class BackendDePrueba {
           'agronomo': null,
         });
       case ('GET', '/yo/perfil'):
-        return _json(200, {
-          'usua_id': cuenta.id,
-          'nombre': cuenta.nombre,
-          'usuario': cuenta.usuario,
-          'correo': null,
-          'telefono': null,
-          'rol': cuenta.rol,
-          'rol_descripcion': cuenta.rol,
-          'foto_arch_id': null,
-          'foto_url': null,
-          'actualizado_en': null,
-        });
+        return _json(200, _perfilDe(cuenta));
+      case ('GET', '/yo/preferencias-notificacion'):
+        return _json(200, _preferenciasDe(cuenta));
+      case ('PUT', '/yo/preferencias-notificacion'):
+        final b = cuerpoJson(req);
+        final categorias = Map<String, dynamic>.from(
+            (b['categorias'] as Map?) ?? const <String, dynamic>{});
+        _preferencias[cuenta.id] = {
+          'activas': b['activas'] as bool? ?? true,
+          'categorias': {
+            for (final c in _categoriasNotificacion)
+              c: categorias[c] as bool? ?? true,
+          },
+        };
+        return _json(200, _preferencias[cuenta.id]!);
+      case ('POST', '/archivos'):
+        final b = cuerpoJson(req);
+        final id = b['arch_id'].toString();
+        _archivos[id] = {
+          'arch_id': id,
+          'arch_clase': b['arch_clase'],
+          'arch_nombre_original': b['arch_nombre_original'],
+          'arch_mime': b['arch_mime'],
+          'arch_tamano_bytes': b['arch_tamano_bytes'],
+          'arch_hash_sha256': b['arch_hash_sha256'],
+          'arch_paginas': b['arch_paginas'],
+          'arch_estado': 'pendiente',
+          'arch_motivo_rechazo': null,
+          'arch_t_captura': b['arch_t_captura'],
+          'arch_t_sincronizacion': DateTime.now().toUtc().toIso8601String(),
+          'arch_t_almacenado': null,
+        };
+        return _json(201, {'archivo': _archivos[id], 'subida': null});
+      case ('PUT', '/yo/perfil/foto'):
+        final b = cuerpoJson(req);
+        final archId = b['arch_id'].toString();
+        final arch = _archivos[archId];
+        if (arch == null || arch['arch_estado'] != 'almacenado') {
+          return _problema(422, 'ARCHIVO_NO_ALMACENADO',
+              'El archivo aún no está almacenado.');
+        }
+        _fotoArchivo[cuenta.id] = archId;
+        return _json(200, _perfilDe(cuenta));
+      case ('DELETE', '/yo/perfil/foto'):
+        _fotoArchivo[cuenta.id] = null;
+        return _json(200, _perfilDe(cuenta));
       case ('GET', '/yo/notificaciones'):
         return _json(
             200, {'items': _de(cuenta).reversed.toList(), 'siguiente': null});
@@ -212,6 +277,31 @@ class BackendDePrueba {
         return _json(200, _bandeja);
     }
 
+    final archivoContenido =
+        RegExp(r'^/archivos/([0-9a-fA-F-]+)/contenido$').firstMatch(ruta);
+    if (req.method == 'PUT' && archivoContenido != null) {
+      final id = archivoContenido[1]!;
+      final arch = _archivos[id];
+      if (arch == null) {
+        return _problema(404, 'ARCHIVO_NO_ENCONTRADO', 'El archivo no existe.');
+      }
+      final bytes = req.bodyBytes;
+      _contenidosArchivo[id] = bytes;
+      arch['arch_estado'] = 'almacenado';
+      arch['arch_t_almacenado'] = DateTime.now().toUtc().toIso8601String();
+      return _json(200, arch);
+    }
+    if (req.method == 'GET' && archivoContenido != null) {
+      final id = archivoContenido[1]!;
+      if (!_archivos.containsKey(id)) {
+        return _problema(404, 'ARCHIVO_NO_ENCONTRADO', 'El archivo no existe.');
+      }
+      return http.Response.bytes(const <int>[], 307,
+          headers: {
+            'location': 'http://firmas.prueba/archivo/$id',
+          });
+    }
+
     final leida = RegExp(r'^/yo/notificaciones/(\d+)/leida$').firstMatch(ruta);
     if (req.method == 'POST' && leida != null) {
       final a =
@@ -225,6 +315,45 @@ class BackendDePrueba {
     // Todo lo demás existe en el contrato pero el backend aún no lo implementa.
     return _problema(
         501, 'NO_IMPLEMENTADO', 'Funcionalidad pendiente de implementar.');
+  }
+
+  static const _categoriasNotificacion = [
+    'asignacion',
+    'alertas_fitosanitarias',
+    'recordatorios_inspeccion',
+    'avisos_predio',
+    'sincronizacion',
+    'solicitudes_cuenta',
+  ];
+
+  static Map<String, dynamic> cuerpoJson(http.Request req) =>
+      jsonDecode(utf8.decode(req.bodyBytes)) as Map<String, dynamic>;
+
+  Map<String, dynamic> _preferenciasDe(_Cuenta c) =>
+      _preferencias[c.id] ??
+      {
+        'activas': true,
+        'categorias': {
+          for (final categoria in _categoriasNotificacion) categoria: true,
+        },
+      };
+
+  Map<String, dynamic> _perfilDe(_Cuenta c) {
+    final archId = _fotoArchivo[c.id];
+    return {
+      'usua_id': c.id,
+      'nombre': c.nombre,
+      'usuario': c.usuario,
+      'correo': null,
+      'telefono': null,
+      'rol': c.rol,
+      'rol_descripcion': c.rol,
+      'foto_arch_id': archId,
+      'foto_url': archId == null
+          ? null
+          : 'http://backend.prueba/api/v1/archivos/$archId/contenido',
+      'actualizado_en': null,
+    };
   }
 
   List<Map<String, dynamic>> _de(_Cuenta c) =>

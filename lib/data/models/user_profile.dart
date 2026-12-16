@@ -2,11 +2,10 @@ import 'dart:typed_data';
 
 import 'photo_file.dart';
 
-/// Categorías de aviso previstas para el proyecto.
-/// Hoy la app solo usa el interruptor general [NotificationPreferences.enabled];
-/// las categorías sirven para clasificar los avisos y para que, cuando el
-/// backend las envíe, cada una pueda activarse por separado sin rehacer el
-/// modelo ni la pantalla.
+/// Categorías de aviso del contrato (`categoria_notificacion.cate_codigo`).
+/// La pantalla usa hoy el interruptor general [NotificationPreferences.enabled];
+/// las categorías se conservan al leer y guardar las preferencias del servidor
+/// para poder activarlas por separado sin cambiar el modelo.
 enum NotificationCategory {
   /// Se te asignó un lote, una inspección o una actividad.
   asignacion('Asignaciones'),

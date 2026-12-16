@@ -1,18 +1,24 @@
+import 'dart:typed_data';
+
 import '../models/planning.dart';
 
 /// Contrato de las planificaciones (asignaciones a técnicos y planeaciones a
 /// productores). Un solo contrato para los dos casos.
 ///
-/// Operaciones que deberá ofrecer el backend:
-///   GET   /me/plannings                     -> getReceived   (las que recibo)
-///   GET   /plannings?created_by=me          -> getCreated    (las que creé)
-///   POST  /plannings                        -> create
-///   PATCH /plannings/{id}/accept            -> accept
-///   PATCH /plannings/{id}/reject {reason}   -> reject
-///   GET   /recipients?target=tecnico        -> getRecipients
+/// Rutas del backend (`contracts/openapi.json`):
+///   GET   /planificaciones?bandeja=recibidas      -> getReceived
+///   GET   /planificaciones?bandeja=creadas        -> getCreated
+///   GET   /planificaciones/{id}                   -> getDetail
+///   POST  /planificaciones                        -> create
+///   POST  /planificaciones/{id}/aceptacion        -> accept
+///   POST  /planificaciones/{id}/rechazo           -> reject
+///   GET   /planificaciones/destinatarios          -> getRecipients
+///   GET   /planificaciones/lotes-asignables       -> getAssignableLotChoices
+///   POST  /planificaciones/{id}/lotes/{lote}/resultado -> reportLotResult
+///   POST  /archivos + PUT /archivos/{id}/contenido -> documento de instrucciones
 ///
-/// El servidor debe deducir el usuario del token, comprobar que solo el
-/// destinatario puede responder y que solo un Agrónomo puede crear.
+/// El servidor deduce el usuario del token, comprueba que solo el destinatario
+/// productor puede responder y que solo un Agrónomo puede crear.
 abstract class PlanningRepository {
   /// Planificaciones dirigidas a este usuario (técnico o productor).
   Future<List<Planning>> getReceived(String userId);
@@ -33,6 +39,10 @@ abstract class PlanningRepository {
   Future<List<PlanningLot>> getAssignableLotChoices();
 
   Future<Planning> create(Planning planning);
+
+  /// Descarga el documento de instrucciones ya almacenado en el servidor.
+  /// [archId] es el `arch_id_documento` que entrega la planificación.
+  Future<Uint8List> downloadDocument(String archId);
 
   /// Solo el PRODUCTOR acepta. La actividad de un técnico ya nace autorizada:
   /// el repositorio lanza [StateError] si se intenta aceptarla o rechazarla.

@@ -70,7 +70,7 @@ class ProfileController extends ChangeNotifier {
       return false;
     }
 
-    // Envío al servidor: hoy no existe, así que queda pendiente.
+    // Envío al servidor; si falla o no está disponible, la foto queda pendiente.
     try {
       final ref = await AppServices.profile.uploadProfilePhoto(id, photo);
       profile = profile?.copyWith(
@@ -130,10 +130,12 @@ class ProfileController extends ChangeNotifier {
       return true;
     } catch (e) {
       profile = profile?.copyWith(notifications: previous); // se revierte
-      // Se dice el motivo real (p. ej. el servidor aún no guarda preferencias): nunca se finge guardado.
+      // Se dice el motivo real si el servidor no pudo guardar: nunca se finge guardado.
       error = e is BackendNotAvailable
           ? e.message
-          : 'No se pudo guardar la preferencia. Intenta de nuevo.';
+          : e is DataException
+              ? e.message
+              : 'No se pudo guardar la preferencia. Intenta de nuevo.';
       AppLog.error('ProfileController.setNotificationsEnabled', e);
       return false;
     } finally {
