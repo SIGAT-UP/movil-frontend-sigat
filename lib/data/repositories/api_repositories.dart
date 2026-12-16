@@ -218,6 +218,44 @@ class ApiTrapsRepository implements TrapsRepository {
           rethrow;
         }
       });
+
+  @override
+  Future<TrapOptions> getOptions({String? lotId}) =>
+      _llamar('Las opciones de trampas', () async {
+        final r = await _api.get('/trampas/opciones', query: {
+          if (lotId != null) 'lote_id': lotId,
+        });
+        if (r == null) {
+          throw const DataException(
+              'No se pudieron cargar las opciones de trampa.');
+        }
+        return TrapOptions.fromJson(r);
+      });
+
+  @override
+  Future<Trap> createTrap(TrapCreateInput input) =>
+      _llamar('El alta de la trampa', () async {
+        final r = await _api.post('/trampas', body: input.toJson());
+        if (r == null) throw const DataException('No se pudo crear la trampa.');
+        return trapFromApi(r);
+      });
+
+  @override
+  Future<Trap> updateTrap(String trapId, TrapUpdateInput input) =>
+      _llamar('La edición de la trampa', () async {
+        final r = await _api.patch('/trampas/${Uri.encodeComponent(trapId)}',
+            body: input.toJson());
+        if (r == null)
+          throw const DataException('No se pudo editar la trampa.');
+        return trapFromApi(r);
+      });
+
+  @override
+  Future<void> relocateTrap(String trapId, TrapLocationInput location) =>
+      _llamar('La reubicación de la trampa', () async {
+        await _api.post('/trampas/${Uri.encodeComponent(trapId)}/ubicaciones',
+            body: location.toJson());
+      });
 }
 
 class ApiMapRepository implements MapRepository {

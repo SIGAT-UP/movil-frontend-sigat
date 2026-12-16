@@ -39,6 +39,18 @@ abstract class LotsRepository {
 abstract class TrapsRepository {
   /// Busca por código ICA (QR o digitado). Devuelve null si no existe en el catálogo.
   Future<TrapLookup?> findByCode(String code, {String? activeLotId});
+
+  /// Catálogos y técnicos disponibles para alta, edición y reubicación (QA-06).
+  Future<TrapOptions> getOptions({String? lotId});
+
+  /// Alta de trampa con su ubicación inicial.
+  Future<Trap> createTrap(TrapCreateInput input);
+
+  /// Edición de atrayente y/o estado (el código y el tipo no se editan).
+  Future<Trap> updateTrap(String trapId, TrapUpdateInput input);
+
+  /// Reubicación/reasignación: cierra la ubicación vigente y crea la nueva.
+  Future<void> relocateTrap(String trapId, TrapLocationInput location);
 }
 
 abstract class ReadingsRepository {

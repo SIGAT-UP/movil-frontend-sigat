@@ -123,6 +123,11 @@ class ApiClient {
     return r is Map<String, dynamic> ? r : null;
   }
 
+  Future<Map<String, dynamic>?> patch(String path, {Object? body}) async {
+    final r = (await _send('PATCH', path, body: body)).datos;
+    return r is Map<String, dynamic> ? r : null;
+  }
+
   Future<_Respuesta> _send(
     String method,
     String path, {
