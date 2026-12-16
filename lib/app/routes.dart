@@ -42,6 +42,7 @@ import '../features/sync/sync_screen.dart';
 import '../features/traps/identify_trap_screen.dart';
 import '../features/traps/scan_trap_screen.dart';
 import '../features/traps/trap_identified_screen.dart';
+import '../features/traps/trap_management_screens.dart';
 import '../features/planning/document_viewer_screen.dart';
 import '../features/planning/planning_detail_screen.dart';
 import '../features/planning/planning_list_screen.dart';
@@ -113,6 +114,11 @@ class AppRoutes {
       '/agronomist/records/traps'; // arguments: String lotId
   static const agroRecordReading =
       '/agronomist/records/reading'; // arguments: String trapId
+  static const agroTrapCreate =
+      '/agronomist/trap/new'; // arguments: String? lotId
+  static const agroTrapEdit = '/agronomist/trap/edit'; // arguments: Trap
+  static const agroTrapRelocate =
+      '/agronomist/trap/relocate'; // arguments: Trap
   static const agroLotInfo = '/agronomist/lot';
   static const agroLotSummary = '/agronomist/lot/summary';
   static const agroConfig = '/agronomist/config';
@@ -257,6 +263,11 @@ class AppRoutes {
         RecordTrapsScreen(lotId: s.arguments! as String),
       agroRecordReading when s.arguments is String =>
         RecordReadingScreen(trapId: s.arguments! as String),
+      agroTrapCreate => TrapCreateScreen(lotId: s.arguments as String?),
+      agroTrapEdit when s.arguments is Trap =>
+        TrapEditScreen(trap: s.arguments! as Trap),
+      agroTrapRelocate when s.arguments is Trap =>
+        TrapRelocateScreen(trap: s.arguments! as Trap),
       agroLotInfo => const LotInfoScreen(),
       agroLotSummary => const LotSummaryScreen(),
       agroConfig => const AgronomistConfigScreen(),

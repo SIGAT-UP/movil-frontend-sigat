@@ -35,11 +35,33 @@ class _RecordTrapsScreenState extends State<RecordTrapsScreen> {
 
   void _reload() => setState(() => _future = _load());
 
+  Future<void> _abrir(String ruta, Object? argumento) async {
+    final changed =
+        await Navigator.of(context).pushNamed(ruta, arguments: argumento);
+    if (changed == true && mounted) _reload();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.surface,
-      appBar: SimpleAppBar(title: widget.title, showBack: widget.showBack),
+      appBar: SimpleAppBar(
+        title: widget.title,
+        showBack: widget.showBack,
+        actions: [
+          AppIconButton(
+            icon: Icons.add,
+            tooltip: 'Nueva trampa',
+            onPressed: () async {
+              final lotId = widget.lotId ??
+                  await AgronomistController.instance.ensureLot();
+              if (context.mounted) {
+                await _abrir(AppRoutes.agroTrapCreate, lotId);
+              }
+            },
+          ),
+        ],
+      ),
       body: FutureBuilder<List<Trap>>(
         future: _future,
         builder: (context, snap) => AsyncBody<List<Trap>>(
@@ -63,11 +85,30 @@ class _RecordTrapsScreenState extends State<RecordTrapsScreen> {
                     icon: Icons.lightbulb_outline,
                     title: t.label,
                     subtitle: t.lastReadingDate == null
-                        ? 'Sin lecturas'
-                        : 'Última lectura ${Fmt.date(t.lastReadingDate!)}',
+                        ? 'Sin lecturas · ${t.icaCode}'
+                        : 'Última lectura ${Fmt.date(t.lastReadingDate!)} · ${t.icaCode}',
                     onTap: () => Navigator.of(context).pushNamed(
                         AppRoutes.agroRecordReading,
                         arguments: t.id),
+                    trailing: PopupMenuButton<String>(
+                      tooltip: 'Gestionar trampa',
+                      onSelected: (accion) => _abrir(
+                        accion == 'editar'
+                            ? AppRoutes.agroTrapEdit
+                            : AppRoutes.agroTrapRelocate,
+                        t,
+                      ),
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                          value: 'editar',
+                          child: Text('Editar atrayente/estado'),
+                        ),
+                        PopupMenuItem(
+                          value: 'reubicar',
+                          child: Text('Reubicar'),
+                        ),
+                      ],
+                    ),
                   ),
                   const SizedBox(height: AppSpacing.sm),
                 ],
