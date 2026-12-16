@@ -406,7 +406,7 @@ class Planning {
       lotIds: ids,
       lotIdsInOrder: duplicates.isEmpty ? const [] : orderedIds,
       observations: j['plan_observaciones'] as String?,
-      doc: j['documento'] == null ? null : _docDesdeApi(j),
+      doc: j['documento'] == null ? null : PlanningDoc._docDesdeApi(j),
       status: PlanningStatus.values.firstWhere(
           (x) => x.name == j['plan_estado'],
           orElse: () => PlanningStatus.pendiente),
