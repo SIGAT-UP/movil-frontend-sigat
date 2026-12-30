@@ -48,77 +48,78 @@ Cada perfil cuenta con opciones de navegación y funcionalidades según sus resp
 - Manejo de mensajes de confirmación, advertencias y errores.
 - Integración con los servicios centrales de SIGAT.
 
-## 🛠️ Tecnologías
+## 🛠️ Tecnologías y versiones (actuales)
 
-- **Flutter:** framework para el desarrollo de aplicaciones multiplataforma.
-- **Dart:** lenguaje de programación utilizado en el proyecto.
-- **HTTP:** comunicación con los servicios REST del backend.
-- **flutter_secure_storage:** almacenamiento seguro de información de sesión.
-- **shared_preferences:** persistencia de información local.
-- **connectivity_plus:** detección del estado de conectividad.
-- **mobile_scanner:** lectura de códigos QR.
-- **image_picker:** captura y selección de fotografías.
-- **file_selector:** selección de documentos.
-- **pdf / printing:** generación y visualización de documentos PDF.
+- **Flutter SDK**: `>=3.38.0` (requerido por `pubspec.yaml`)
+- **Dart SDK**: `>=3.4.0 <4.0.0`
+- **Dependencias clave**:
+  - `http` (API REST)
+  - `flutter_secure_storage` (tokens/sesión segura)
+  - `shared_preferences` / `sqlite3` / `path_provider` (persistencia local)
+  - `connectivity_plus` (estado de conexión)
+  - `mobile_scanner` (QR trampas)
+  - `image_picker` / `file_selector` (evidencias/documentos)
+  - `pdf` / `printing` (PDF)
+  - `maplibre_gl` (mapas)
+
+Configuración de API (`--dart-define=API_URL=...`):
+- En **debug/profile**, si no se define `API_URL`, usa por defecto:
+  - Android emulador: `http://10.0.2.2:8000/api/v1`
+  - otros: `http://localhost:8000/api/v1`
+- En **release/producción**, `API_URL` es obligatoria y debe ser HTTPS.
 
 ## 🏗️ Arquitectura del proyecto
 
-La aplicación está organizada por módulos y capas para facilitar su mantenimiento, evolución e integración con los demás componentes de SIGAT.
-
-La interfaz móvil se comunica con los repositorios, que gestionan las solicitudes al backend. El servidor procesa las operaciones y se comunica con la base de datos.
+La aplicación está organizada por módulos y capas para facilitar mantenimiento e integración con SIGAT.
 
 ```text
 ┌──────────────────────────────┐
 │         SIGAT MÓVIL          │
-│                              │
-│ Técnico · Productor          │
-│          · Agrónomo          │
+│ Técnico · Productor · Agro   │
 └──────────────┬───────────────┘
                │
 ┌──────────────▼───────────────┐
-│       CAPA DE DATOS          │
-│                              │
-│ Modelos · Repositorios       │
-│ Almacenamiento local         │
+│   UI / Features / Navegación │
 └──────────────┬───────────────┘
                │
+┌──────────────▼───────────────┐
+│ Datos (API + local + sync)   │
+│ repositorios/modelos/cola    │
+└──────────────┬───────────────┘
+               │ HTTP JSON (/api/v1)
 ┌──────────────▼───────────────┐
 │         API SIGAT            │
-│                              │
-│ Autenticación y servicios    │
 └──────────────┬───────────────┘
                │
 ┌──────────────▼───────────────┐
-│        BASE DE DATOS         │
+│   PostgreSQL/PostGIS (BD)    │
 └──────────────────────────────┘
 ```
 
-La aplicación móvil no accede directamente a la base de datos. La comunicación y validación de las operaciones se realizan mediante el backend.
+La app móvil no accede directamente a la base de datos; la comunicación y validaciones de negocio pasan por la API.
 
 ## 📁 Estructura del proyecto
 
 ```text
-vigilancia_durazno/
+movil-frontend-sigat/
 │
 ├── android/                 # Configuración de Android
 ├── ios/                     # Configuración de iOS
 │
 ├── assets/
-│   └── images/              # Logos e imágenes de la aplicación
+│   ├── images/              # Logos e imágenes de la aplicación
+│   └── maps/                # Recursos de mapas
 │
 ├── lib/
 │   ├── app/                 # Configuración y navegación
+│   ├── contracts/           # Contratos/interfaces
 │   ├── core/                # Tema, configuración y utilidades
-│   ├── data/
-│   │   ├── api/             # Comunicación con el backend
-│   │   ├── local/           # Almacenamiento local
-│   │   ├── models/          # Modelos de información
-│   │   └── repositories/    # Acceso a los datos
-│   │
-│   ├── features/            # Módulos y funcionalidades
+│   ├── data/                # Modelos, repositorios y fuentes de datos
+│   ├── features/            # Módulos y funcionalidades por perfil
 │   └── shared/              # Elementos compartidos
 │
-├── test/                    # Pruebas automatizadas
+├── scripts/
+│   └── instalar_y_verificar.sh  # Instalación/verificación en loop
 │
 ├── pubspec.yaml             # Dependencias y configuración
 ├── pubspec.lock             # Versiones de dependencias
@@ -131,20 +132,47 @@ Sigue estos pasos para ejecutar el proyecto en tu entorno de desarrollo.
 
 ### Requisitos previos
 
-- **Flutter 3.47** o superior.
-- **Dart** compatible con la versión instalada de Flutter.
-- **Android Studio** y Android SDK.
-- **Git** para clonar el repositorio.
+- **Flutter 3.38+** (Dart 3.10+ incluido).
+- **Android Studio** y Android SDK (para emulador/APK Android).
+- **Git**.
 - Emulador Android o dispositivo físico.
-- Acceso al backend de SIGAT para utilizar las funcionalidades que requieren conexión al servidor.
+- Backend SIGAT en ejecución (local o remoto).
 
-### Pasos de instalación
+### Opción recomendada (script automático)
+
+El repo incluye un script que instala/verifica en loop y guarda logs (`build/verificacion/`):
+
+```bash
+bash scripts/instalar_y_verificar.sh
+```
+
+Qué hace (con reintentos por paso):
+- verifica prerequisitos (`git`, `curl/unzip`, `java`)
+- instala Flutter (si falta, salvo `--solo-verificar`)
+- ejecuta `flutter doctor`, `flutter pub get`, `flutter analyze`, `flutter test`
+- verifica conectividad al backend (`/api/v1/salud`)
+- opcionalmente construye APK y/o ejecuta la app
+
+Opciones útiles:
+
+```bash
+# Solo verificar (no instala Flutter)
+bash scripts/instalar_y_verificar.sh --solo-verificar
+
+# Verificar y generar APK debug
+API_URL=http://10.0.2.2:8000/api/v1 bash scripts/instalar_y_verificar.sh --build-apk
+
+# Ejecutar en dispositivo/emulador detectado
+API_URL=http://10.0.2.2:8000/api/v1 bash scripts/instalar_y_verificar.sh --ejecutar
+```
+
+### Instalación manual
 
 **1. Clonar el repositorio**
 
 ```bash
-git clone <URL_DEL_REPOSITORIO>
-cd vigilancia_durazno
+git clone <URL_DEL_REPOSITORIO_MOVIL>
+cd movil-frontend-sigat
 ```
 
 **2. Instalar las dependencias**
@@ -155,21 +183,23 @@ flutter pub get
 
 **3. Configurar la conexión con el backend**
 
-La aplicación utiliza la variable `API_URL` para establecer la dirección del servidor.
+La app usa `API_URL` (Dart define) como base de la API.
 
-Para ejecutar en un emulador Android:
+Emulador Android (backend en tu PC):
 
 ```bash
 flutter run --dart-define=API_URL=http://10.0.2.2:8000/api/v1
 ```
 
-Para ejecutar en un dispositivo físico conectado a la misma red:
+Dispositivo físico (misma red Wi-Fi que tu PC):
 
 ```bash
-flutter run --dart-define=API_URL=http://192.168.1.50:8000/api/v1
+flutter run --dart-define=API_URL=http://<IP_DE_TU_PC>:8000/api/v1
 ```
 
-Reemplaza la dirección de ejemplo por la IP correspondiente al equipo donde se ejecuta el backend.
+Notas:
+- En Android release, la URL debe ser HTTPS.
+- Si hay error de conexión, revisa firewall/puerto 8000 y que la API esté levantada.
 
 **4. Ejecutar la aplicación**
 
@@ -177,17 +207,19 @@ Reemplaza la dirección de ejemplo por la IP correspondiente al equipo donde se 
 flutter run
 ```
 
-**5. Ejecutar las pruebas**
+**5. Verificación rápida**
 
 ```bash
 flutter analyze
 flutter test
 ```
 
+> En esta versión limpia del repo se prioriza el código de ejecución; si no hay carpeta `test/`, usa el script de verificación o ejecuta solo `flutter analyze`.
+
 **6. Generar APK de depuración**
 
 ```bash
-flutter build apk --debug
+flutter build apk --debug --dart-define=API_URL=http://10.0.2.2:8000/api/v1
 ```
 
 El archivo APK se genera en:
@@ -195,6 +227,17 @@ El archivo APK se genera en:
 ```text
 build/app/outputs/flutter-apk/app-debug.apk
 ```
+
+## 👤 Usuarios QA (desarrollo/pruebas)
+
+Si el backend se inicializó con `alembic upgrade head` en desarrollo/pruebas, ya existen usuarios QA (semilla automática e idempotente):
+
+- `admin.qa` / `QaSigat2026!Admin` (ADMINISTRADOR)
+- `agronomo.qa` / `QaSigat2026!Agro` (AGRONOMO_SUPERVISOR)
+- `tecnico.qa` / `QaSigat2026!Tec` (TECNICO)
+- `productor.qa` / `QaSigat2026!Prod` (PRODUCTOR)
+
+Datos QA incluidos para primer flujo: centro/departamento/municipio, predio/lote, asignaciones, trampa/ubicación y planificación. No incluye capturas/visitas/lecturas (se hacen en la prueba).
 
 ## 🔐 Seguridad y protección de información
 
@@ -217,26 +260,17 @@ Algunas funcionalidades ya cuentan con integración, mientras que otras dependen
 
 Los registros que todavía no han sido enviados se conservan como pendientes en el dispositivo. Solo se consideran sincronizados cuando el servidor confirma correctamente la operación.
 
-## 🧪 Pruebas y calidad
+## 🧪 Verificación y calidad
 
-El proyecto cuenta con pruebas automatizadas orientadas a verificar el comportamiento de sus principales funcionalidades.
-
-Entre los aspectos evaluados se encuentran:
-
-- Autenticación y gestión de sesiones.
-- Comunicación con los servicios del backend.
-- Validación de datos.
-- Almacenamiento local.
-- Gestión de registros pendientes.
-- Reglas de acceso y separación de información por usuario.
-- Validación de imágenes y documentos.
-
-Para comprobar el proyecto se pueden ejecutar los comandos:
+Comandos útiles:
 
 ```bash
 flutter analyze
 flutter test
+flutter pub get
 ```
+
+El script `scripts/instalar_y_verificar.sh` automatiza estas verificaciones con reintentos y guarda evidencia en `build/verificacion/`.
 
 ## 📌 Estado del proyecto
 
